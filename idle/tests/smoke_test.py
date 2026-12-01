@@ -1,26 +1,25 @@
-"""Plays cloudfarm in a fake terminal: types words, buys, shoos the cow, saves."""
-import os, pty, re, select, signal, subprocess, sys, tempfile, time
+"""Plays cloudfarm in a fake terminal: piles, the stack rule, the cow, a golem, saving."""
+import os, pty, re, select, signal, sys, tempfile, time, fcntl, struct, termios
 import pyte
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(HERE, "..", "cloudfarm")
 COLS, ROWS = 100, 30
+SHOOS = ["not today", "go home", "bad cow", "back off", "moo off", "scram", "shoo", "nope"]
 
-def start(tmp, ini):
+def start(tmp, ini, sav=None):
     ini_path = os.path.join(tmp, "test.ini")
     open(ini_path, "w").write(ini)
+    if sav is not None: open(os.path.join(tmp, "s.sav"), "w").write(sav)
     env = dict(os.environ, TERM="xterm-color", LANG="C.UTF-8", LC_ALL="C.UTF-8",
-               CLOUDFARM_INI=ini_path, CLOUDFARM_SAVE=os.path.join(tmp, "s.sav"),
-               CLOUDFARM_SEED="7", COLUMNS=str(COLS), LINES=str(ROWS))
+               CLOUDFARM_INI=ini_path, CLOUDFARM_SAVE=os.path.join(tmp, "s.sav"), CLOUDFARM_SEED="7")
     pid, fd = pty.fork()
     if pid == 0:
         os.execve(BIN, [BIN], env)
-    import fcntl, struct, termios
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     os.kill(pid, signal.SIGWINCH)
     screen = pyte.Screen(COLS, ROWS)
-    stream = pyte.ByteStream(screen)
-    return pid, fd, screen, stream
+    return pid, fd, screen, pyte.ByteStream(screen)
 
 def pump(fd, stream, secs):
     end = time.time() + secs
@@ -30,23 +29,30 @@ def pump(fd, stream, secs):
             try: stream.feed(os.read(fd, 65536))
             except OSError: return
 
+def stop(pid, fd, stream):
+    os.kill(pid, signal.SIGINT); pump(fd, stream, 0.4); os.waitpid(pid, 0)
+
 def text(screen): return "\n".join(screen.display)
-
+def stat(screen, name):
+    m = re.search(name + r" (\d+)", screen.display[0]); return int(m.group(1)) if m else -1
 def clouds(screen):
-    m = re.search(r"☁ ([\d.]+k?)", screen.display[0])
-    return float(m.group(1).rstrip("k")) if m else -1
+    m = re.search(r"☁ (\d+)", screen.display[0]); return int(m.group(1)) if m else -1
 
-WORDS = None
-def words_on(screen):
-    global WORDS
-    if WORDS is None:
-        src = open(os.path.join(HERE, "..", "src", "words.h")).read()
-        WORDS = set(re.findall(r'"([a-z]+)"', src.split("SHOOS")[0]))
-    found = []
-    for y, line in enumerate(screen.display[1:-6], 1):
-        for w in re.findall(r"[a-z]+", line):
-            if w in WORDS: found.append(w)
-    return found
+def piles(screen):
+    """Words of each pile, bottom to top, read off the screen."""
+    d = screen.display
+    shelf = max(y for y, l in enumerate(d) if "▀" in l)
+    out = []
+    for p in range(4):
+        c = COLS * (2 * p + 1) // 8
+        ws = []
+        for y in range(shelf - 1, 0, -1):
+            seg = d[y][max(0, c - 12):c + 12]
+            m = re.findall(r"[a-z]+", seg)
+            if not m: break
+            ws.append(m[0])
+        out.append(ws)
+    return out
 
 def typ(fd, stream, s):
     for c in s:
@@ -59,46 +65,50 @@ def check(cond, what):
     if not cond: fails += 1
 
 with tempfile.TemporaryDirectory() as tmp:
-    ini = "spawn_every = 0.4\nword_life = 30\ncow_first_delay = 3\ncow_speed = 3\nwilt_secs = 2\n"
-    pid, fd, screen, stream = start(tmp, ini)
-    pump(fd, stream, 1.5)
-    check("☁" in screen.display[0], "top line shows clouds")
-    typed = 0
-    deadline = time.time() + 12
-    while time.time() < deadline and clouds(screen) < 40:
-        ws = words_on(screen)
-        if ws:
-            typ(fd, stream, ws[0]); typed += 1
-        # shoo the cow when it talks
-        for sh in ["not today", "go home", "bad cow", "back off", "moo off", "scram", "shoo", "nope"]:
-            if "< " + sh + " >" in text(screen):
-                typ(fd, stream, sh)
-                break
-        pump(fd, stream, 0.1)
-    check(clouds(screen) >= 40, f"typed {typed} words, clouds {clouds(screen)}")
-    check("kettle" in screen.display[-3] + screen.display[-4] + screen.display[-2], "kettle shows up in the shop")
-    typ(fd, stream, "kettle")
-    pump(fd, stream, 0.3)
-    check("bought a kettle" in text(screen), "bought a kettle")
-    check("/s" in screen.display[0], "passive rate shown")
-    # a typo doesn't go in
-    typ(fd, stream, "qqq")
-    pump(fd, stream, 0.1)
-    check(not re.search(r"> ?q", screen.display[-1]), "typo letters are rejected")
+    # words fall into 4 piles, the smallest first
+    pid, fd, screen, stream = start(tmp, "spawn_every = 0.25\nfly_secs = 0.3\ncow_first_delay = 99\n")
+    pump(fd, stream, 3.2)
+    ps = piles(screen)
+    sizes = sorted(len(p) for p in ps)
+    check(sum(sizes) >= 6 and sizes[-1] - sizes[0] <= 1, f"piles even: {[len(p) for p in ps]}")
+    # a lower word can't be typed
+    big = max(ps, key=len)
+    before = stat(screen, "words")
+    typ(fd, stream, big[0]); pump(fd, stream, 0.1); typ(fd, stream, "\x1b")
+    check(stat(screen, "words") == before, f"the bottom word '{big[0]}' can't be typed")
+    # the top one can
+    typ(fd, stream, big[-1]); pump(fd, stream, 0.2)
+    check(stat(screen, "words") == before + 1 and clouds(screen) == 10, f"the top word '{big[-1]}' gives 10 clouds")
     print("\n".join(screen.display))
-    os.kill(pid, signal.SIGINT)
-    pump(fd, stream, 0.5)
-    os.waitpid(pid, 0)
-    sav = open(os.path.join(tmp, "s.sav")).read()
-    check("item kettle 1" in sav, "save has the kettle")
+    stop(pid, fd, stream)
 
-    # the cow eats the corn when nobody shoos it
-    ini2 = "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 60\neat_secs = 0.3\nwilt_secs = 5\n"
-    os.remove(os.path.join(tmp, "s.sav"))
-    pid, fd, screen, stream = start(tmp, ini2)
+    # the cow: its phrase sends it back; left alone it eats the corn
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 4\n", sav="")
+    pump(fd, stream, 1.5)
+    said = next((s for s in SHOOS if "│ " + s + " │" in text(screen)), None)
+    check(said is not None, f"the cow says '{said}'")
+    if said:
+        typ(fd, stream, said); pump(fd, stream, 0.3)
+        check(stat(screen, "shoos") == 1, "typing it sends the cow back")
+    stop(pid, fd, stream)
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 60\neat_secs = 0.3\n", sav="")
     pump(fd, stream, 3)
-    check("regrows in" in text(screen), "the cow ate the corn")
-    os.kill(pid, signal.SIGINT); pump(fd, stream, 0.3); os.waitpid(pid, 0)
+    check("regrows in" in text(screen), "left alone, the cow eats the corn")
+    stop(pid, fd, stream)
+
+    # a golem on pile 2 types its words
+    pid, fd, screen, stream = start(tmp, "spawn_every = 0.3\nfly_secs = 0.3\ncow_first_delay = 99\ngolem_speed = 8\n",
+                                    sav="clouds 150\n")
+    pump(fd, stream, 0.5)
+    typ(fd, stream, "golem"); pump(fd, stream, 0.1)
+    check("which pile" in text(screen), "buying a golem asks for a pile")
+    typ(fd, stream, "2"); pump(fd, stream, 4)
+    stop(pid, fd, stream)
+    sav = open(os.path.join(tmp, "s.sav")).read()
+    m = re.search(r"by_golem (\d+)", sav)
+    check("pile 2 1" in sav, "the golem is saved on pile 2")
+    check(m and int(m.group(1)) >= 3, f"the golem typed {m.group(1) if m else 0} words")
+    check("clouds 50" in sav.replace(".000", "") or re.search(r"clouds (\d+)", sav), "clouds saved")
 
 print("all ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)
