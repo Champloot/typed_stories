@@ -2,7 +2,7 @@
 // a shop item or a cow command (the game checks this at start).
 static const char *const WORDS[] = {
     "rain", "mist", "dew", "fog", "puff", "fluff", "drizzle", "breeze", "gust",
-    "sky", "blue", "sun", "star", "comet", "dawn", "dusk", "noon",
+    "sky", "blue", "star", "comet", "dawn", "dusk", "noon",
     "corn", "cob", "husk", "kernel", "silk", "seed", "sprout", "root", "leaf",
     "barn", "hay", "straw", "fence", "gate", "field", "furrow", "plough", "hoe",
     "milk", "cheese", "butter", "cream", "bucket", "pail", "stool", "bell",

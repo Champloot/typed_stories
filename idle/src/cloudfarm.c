@@ -7,6 +7,7 @@
 // the corn and no words come for a while.
 // Type "golem" to buy a golem, then a pile number to put it there: it types
 // that pile's words, slowly. Two digits ("13") move a golem from pile 1 to 3.
+// "upgrade" makes golems faster, "sun" makes words come faster (once each).
 
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
@@ -34,13 +35,15 @@ static struct {
     double cow_speed, cow_speedup, cow_push, cow_back_speed, cow_first_delay, cow_rest;
     double eat_secs, wilt_secs, shoo_value;
     double golem_cost, golem_growth, golem_speed;
+    double upgrade_cost, upgrade_mult, sun_cost, sun_mult;
     double autosave_secs;
 } cfg = {
-    .spawn_every = 3, .word_value = 10, .fly_secs = 0.9,
-    .cow_speed = 1.6, .cow_speedup = 0.2, .cow_push = 10, .cow_back_speed = 40,
+    .spawn_every = 10, .word_value = 10, .fly_secs = 0.9,
+    .cow_speed = 3.2, .cow_speedup = 0.2, .cow_push = 10, .cow_back_speed = 40,
     .cow_first_delay = 25, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
     .golem_cost = 100, .golem_growth = 1.15, .golem_speed = 0.7,
+    .upgrade_cost = 200, .upgrade_mult = 1.5, .sun_cost = 1000, .sun_mult = 2,
     .autosave_secs = 30,
 };
 
@@ -54,6 +57,8 @@ static void cfg_set(const char *key, double v) {
         {"wilt_secs", &cfg.wilt_secs}, {"shoo_value", &cfg.shoo_value},
         {"golem_cost", &cfg.golem_cost}, {"golem_growth", &cfg.golem_growth},
         {"golem_speed", &cfg.golem_speed}, {"autosave_secs", &cfg.autosave_secs},
+        {"upgrade_cost", &cfg.upgrade_cost}, {"upgrade_mult", &cfg.upgrade_mult},
+        {"sun_cost", &cfg.sun_cost}, {"sun_mult", &cfg.sun_mult},
     };
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++)
         if (!strcmp(key, keys[i].k)) { *keys[i].p = v; return; }
@@ -118,6 +123,7 @@ static Flyer fly[MAXFLY];
 static int nfly;
 static Pop pops[16];
 static int ngolems;
+static int upgraded, sun;   // bought once each
 
 static struct {
     int on, eating;
@@ -189,8 +195,8 @@ static void save(void) {
     snprintf(tmp, sizeof tmp, "%s.tmp", save_path);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
-    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\n",
-            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost);
+    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nupgrade %d\nsun %d\n",
+            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, upgraded, sun);
     for (int p = 0; p < NPILES; p++) {
         fprintf(f, "pile %d %d", p + 1, piles[p].golems);
         for (int i = 0; i < piles[p].n; i++) fprintf(f, " %s", piles[p].b[i].text);
@@ -224,6 +230,8 @@ static void load(void) {
         else if (!strcmp(k, "typos")) st.typos = (long)v;
         else if (!strcmp(k, "by_golem")) st.by_golem = (long)v;
         else if (!strcmp(k, "lost")) st.lost = (long)v;
+        else if (!strcmp(k, "upgrade")) upgraded = v != 0;
+        else if (!strcmp(k, "sun")) sun = v != 0;
     }
     fclose(f);
 }
@@ -379,14 +387,14 @@ static void tick(double t, double dt) {
     if (!growing) next_spawn = t + 1;
     else if (t >= next_spawn) {
         spawn_word(t);
-        next_spawn = t + cfg.spawn_every;
+        next_spawn = t + cfg.spawn_every / (sun ? cfg.sun_mult : 1);
     }
 
     // golems type the top word of their pile
     for (int p = 0; p < NPILES; p++) {
         Pile *pl = &piles[p];
         if (!pl->golems || !pl->n) { pl->prog = 0; continue; }
-        pl->prog += pl->golems * cfg.golem_speed * dt;
+        pl->prog += pl->golems * cfg.golem_speed * (upgraded ? cfg.upgrade_mult : 1) * dt;
         while (pl->prog >= 1 && pl->n) {
             pl->prog -= 1;
             Brick *b = &pl->b[pl->n - 1];
@@ -426,15 +434,17 @@ static void tick(double t, double dt) {
 
 // ---------------------------------------------------------------- typing
 
-// What can be typed now: the top word of each pile, the cow's phrase, "golem".
-enum { T_WORD, T_SHOO, T_GOLEM };
+// What can be typed now: the top word of each pile, the cow's phrase, the shop.
+enum { T_WORD, T_SHOO, T_GOLEM, T_UPGRADE, T_SUN };
 typedef int (*TargetFn)(const char *s, int kind, int idx, void *ctx);
 
 static int each_target(TargetFn f, void *ctx) {
     for (int p = 0; p < NPILES; p++)
         if (piles[p].n && f(piles[p].b[piles[p].n - 1].text, T_WORD, p, ctx)) return 1;
     if (cow.on && !cow.eating && f(SHOOS[cow.shoo], T_SHOO, 0, ctx)) return 1;
-    return f("golem", T_GOLEM, 0, ctx);
+    if (f("golem", T_GOLEM, 0, ctx)) return 1;
+    if (ngolems && !upgraded && f("upgrade", T_UPGRADE, 0, ctx)) return 1;
+    return !sun && f("sun", T_SUN, 0, ctx);
 }
 
 static int is_prefix_fn(const char *s, int kind, int idx, void *ctx) {
@@ -477,6 +487,18 @@ static void complete(double t) {
         st.clouds += cfg.shoo_value;
         st.total += cfg.shoo_value;
         new_shoo();
+    } else if (h.kind == T_UPGRADE) {
+        if (st.clouds >= cfg.upgrade_cost) {
+            st.clouds -= cfg.upgrade_cost;
+            upgraded = 1;
+            say(t, "golems work %g times faster now", cfg.upgrade_mult);
+        } else say(t, "the upgrade costs %s" CLOUD ", you have %s", num(cfg.upgrade_cost), num(st.clouds));
+    } else if (h.kind == T_SUN) {
+        if (st.clouds >= cfg.sun_cost) {
+            st.clouds -= cfg.sun_cost;
+            sun = 1;
+            say(t, "the sun is up: words come %g times faster", cfg.sun_mult);
+        } else say(t, "the sun costs %s" CLOUD ", you have %s", num(cfg.sun_cost), num(st.clouds));
     } else {
         double p = golem_price();
         if (placing) say(t, "first put the golem you have: press 1-4");
@@ -588,6 +610,24 @@ static void bubble(int y, int x, const char *text, attr_t a) {
     putu(y + 2, x + w - 3, "┬", a);
 }
 
+// "name 100☁ (n)" in the shop line; returns where the next one goes
+static int shop_item(int row, int x, const char *name, double price, int n) {
+    int afford = st.clouds >= price;
+    word_at(row, x, name, 0, afford ? A_BOLD : DIM);
+    x += (int)strlen(name) + 1;
+    put(row, x, num(price), afford ? COLOR_PAIR(C_CLOUD) | A_BOLD : DIM);
+    x += (int)strlen(num(price));
+    putu(row, x, CLOUD, afford ? COLOR_PAIR(C_CLOUD) : DIM);
+    x += 1;
+    if (n) {
+        char s[16];
+        snprintf(s, sizeof s, " (%d)", n);
+        put(row, x, s, DIM);
+        x += (int)strlen(s);
+    }
+    return x + 4;
+}
+
 static void draw(double t) {
     erase();
     getmaxyx(stdscr, H, W);
@@ -652,6 +692,15 @@ static void draw(double t) {
         put(y, x, f->text, COLOR_PAIR(C_FLY) | A_BOLD);
     }
 
+    // the sun, once bought: top right, rays turning
+    if (sun) {
+        int sx = W - 9, sy = 2;
+        static const char *const rays[2][3] = {{" \\ | / ", "-     -", " / | \\ "}, {"  \\ /  ", "--   --", "  / \\  "}};
+        int f = (int)(t * 1.5) & 1;
+        for (int r = 0; r < 3; r++) put(sy + r, sx, rays[f][r], COLOR_PAIR(C_CORN) | A_BOLD);
+        putu(sy + 1, sx + 3, "☀", COLOR_PAIR(C_CORN) | A_BOLD);
+    }
+
     // ground
     hline_u(g, 0, W, "▔", COLOR_PAIR(C_GROUND));
 
@@ -685,20 +734,12 @@ static void draw(double t) {
             if (y >= 1) putu(y, pops[p].x < 0 ? 0 : pops[p].x, pops[p].text, COLOR_PAIR(pops[p].golem ? C_GOLEM : C_CLOUD) | A_BOLD);
         }
 
-    // the shop line
+    // the shop line: golem 115☁ (1)   upgrade 200☁   sun 1000☁
     int row = g + 1, x = 1;
-    double price = golem_price();
-    int afford = st.clouds >= price;
-    word_at(row, x, "golem", 0, afford ? A_BOLD : DIM);
-    x += 6;
-    put(row, x, num(price), afford ? COLOR_PAIR(C_CLOUD) | A_BOLD : DIM);
-    x += (int)strlen(num(price));
-    putu(row, x, CLOUD, afford ? COLOR_PAIR(C_CLOUD) : DIM);
-    x += 1;
-    if (ngolems) {
-        snprintf(s, sizeof s, " (%d)   two pile numbers move a golem: 13 = from 1 to 3", ngolems);
-        put(row, x, s, DIM);
-    }
+    x = shop_item(row, x, "golem", golem_price(), ngolems);
+    if (ngolems && !upgraded) x = shop_item(row, x, "upgrade", cfg.upgrade_cost, 0);
+    if (!sun) x = shop_item(row, x, "sun", cfg.sun_cost, 0);
+    if (ngolems && x + 40 < W) put(row, x, "13 = move a golem from pile 1 to 3", DIM);
 
     // the input line
     int iy = H - 1;
@@ -723,7 +764,10 @@ int main(void) {
     setlocale(LC_ALL, "");
     cfg_load();
     for (int i = 0; i < NWORDS; i++) {
-        if (!strcmp(WORDS[i], "golem")) { fprintf(stderr, "'golem' can't be a word\n"); return 1; }
+        if (!strcmp(WORDS[i], "golem") || !strcmp(WORDS[i], "upgrade") || !strcmp(WORDS[i], "sun")) {
+            fprintf(stderr, "'%s' is a shop item, it can't be a word\n", WORDS[i]);
+            return 1;
+        }
         for (int j = 0; j < NSHOOS; j++)
             if (!strcmp(WORDS[i], SHOOS[j])) { fprintf(stderr, "word '%s' is also a shoo\n", WORDS[i]); return 1; }
     }

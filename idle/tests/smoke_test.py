@@ -110,5 +110,18 @@ with tempfile.TemporaryDirectory() as tmp:
     check(m and int(m.group(1)) >= 3, f"the golem typed {m.group(1) if m else 0} words")
     check("clouds 50" in sav.replace(".000", "") or re.search(r"clouds (\d+)", sav), "clouds saved")
 
+    # upgrade and sun: bought once, saved, gone from the shop
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n",
+                                    sav="clouds 1300\npile 1 1 rain\n")
+    pump(fd, stream, 0.5)
+    check("upgrade 200" in screen.display[-2] and "sun 1000" in screen.display[-2], "upgrade and sun in the shop")
+    typ(fd, stream, "upgrade"); typ(fd, stream, "sun"); pump(fd, stream, 0.3)
+    check("upgrade" not in screen.display[-2] and "sun 1000" not in screen.display[-2], "bought: gone from the shop")
+    check("☀" in text(screen), "the sun is drawn")
+    print("\n".join(screen.display[:5])); print(screen.display[-2])
+    stop(pid, fd, stream)
+    sav = open(os.path.join(tmp, "s.sav")).read()
+    check("upgrade 1" in sav and "sun 1" in sav and "clouds 100." in sav, "saved: upgrade 1, sun 1, 100 clouds left")
+
 print("all ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)
