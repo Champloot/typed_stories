@@ -9,7 +9,8 @@
 // per pile). It takes the top word off the pile into its hands and types it,
 // slowly; nothing can knock that word out. Two digits ("13") move a golem
 // from pile 1 to 3, with the word it holds.
-// "upgrade" makes golems faster, "sun" makes words come faster (once each).
+// "upgrade", then a pile number: that golem types faster (3 levels each).
+// "sun" (once) makes words come faster.
 
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
@@ -36,16 +37,19 @@ static struct {
     double spawn_every, word_value, fly_secs;
     double cow_speed, cow_speedup, cow_push, cow_back_speed, cow_first_delay, cow_rest;
     double eat_secs, wilt_secs, shoo_value;
-    double golem_cost, golem_growth, golem_speed;
-    double upgrade_cost, upgrade_mult, sun_cost, sun_mult;
+    double golem_cost, golem_growth;
+    double golem_secs[4];        // seconds per letter at level 0..3
+    double upgrade_cost[4];      // [1..3]: price of level 1..3
+    double sun_cost, sun_mult;
     double autosave_secs;
 } cfg = {
     .spawn_every = 10, .word_value = 10, .fly_secs = 0.9,
-    .cow_speed = 3.2, .cow_speedup = 0.2, .cow_push = 10, .cow_back_speed = 40,
+    .cow_speed = 3.2, .cow_speedup = 0.2, .cow_push = 20, .cow_back_speed = 40,
     .cow_first_delay = 25, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
-    .golem_cost = 100, .golem_growth = 1.15, .golem_speed = 0.5,
-    .upgrade_cost = 200, .upgrade_mult = 1.5, .sun_cost = 1000, .sun_mult = 2,
+    .golem_cost = 500, .golem_growth = 1.15,
+    .golem_secs = {10, 7, 6, 5}, .upgrade_cost = {0, 1000, 1500, 5000},
+    .sun_cost = 10000, .sun_mult = 2,
     .autosave_secs = 30,
 };
 
@@ -58,8 +62,11 @@ static void cfg_set(const char *key, double v) {
         {"cow_rest", &cfg.cow_rest}, {"eat_secs", &cfg.eat_secs},
         {"wilt_secs", &cfg.wilt_secs}, {"shoo_value", &cfg.shoo_value},
         {"golem_cost", &cfg.golem_cost}, {"golem_growth", &cfg.golem_growth},
-        {"golem_speed", &cfg.golem_speed}, {"autosave_secs", &cfg.autosave_secs},
-        {"upgrade_cost", &cfg.upgrade_cost}, {"upgrade_mult", &cfg.upgrade_mult},
+        {"autosave_secs", &cfg.autosave_secs},
+        {"golem_secs", &cfg.golem_secs[0]}, {"golem_secs_1", &cfg.golem_secs[1]},
+        {"golem_secs_2", &cfg.golem_secs[2]}, {"golem_secs_3", &cfg.golem_secs[3]},
+        {"upgrade_1", &cfg.upgrade_cost[1]}, {"upgrade_2", &cfg.upgrade_cost[2]},
+        {"upgrade_3", &cfg.upgrade_cost[3]},
         {"sun_cost", &cfg.sun_cost}, {"sun_mult", &cfg.sun_mult},
     };
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++)
@@ -115,6 +122,7 @@ typedef struct {
     Brick b[PMAX];
     int n;
     int golem;              // 0 or 1: one golem per pile
+    int level;              // the golem's upgrades, 0..3
     char held[WORD_LEN];    // the word in the golem's hands ("" = none)
     int held_n;             // letters of it typed
     double prog;            // 0..1 of the next letter
@@ -132,7 +140,9 @@ static Flyer fly[MAXFLY];
 static int nfly;
 static Pop pops[16];
 static int ngolems;
-static int upgraded, sun;   // bought once each
+static int sun;            // bought once
+#define MAX_LEVEL 3
+static int upgrading;      // "upgrade" typed, waits for a pile number
 
 static struct {
     int on, eating;
@@ -179,6 +189,7 @@ static const char *num(double v) {
     int i = 0;
     while (v >= 10000 && i < 6) { v /= 1000; i++; }
     if (i == 0) snprintf(s, 32, "%.0f", floor(v));
+    else if (fabs(v - round(v)) < 0.05) snprintf(s, 32, "%.0f%s", round(v), suf[i]);   // 10k, not 10.0k
     else snprintf(s, 32, "%.1f%s", v, suf[i]);
     return s;
 }
@@ -204,13 +215,14 @@ static void save(void) {
     snprintf(tmp, sizeof tmp, "%s.tmp", save_path);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
-    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nupgrade %d\nsun %d\n",
-            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, upgraded, sun);
+    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nsun %d\n",
+            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, sun);
     for (int p = 0; p < NPILES; p++) {
         fprintf(f, "pile %d %d", p + 1, piles[p].golem);
         for (int i = 0; i < piles[p].n; i++) fprintf(f, " %s", piles[p].b[i].text);
         fputc('\n', f);
         if (piles[p].held[0]) fprintf(f, "held %d %s %d\n", p + 1, piles[p].held, piles[p].held_n);
+        if (piles[p].golem && piles[p].level) fprintf(f, "level %d %d\n", p + 1, piles[p].level);
     }
     if (fclose(f) == 0) rename(tmp, save_path);
 }
@@ -220,7 +232,7 @@ static void load(void) {
     if (!f) return;
     char line[2048], k[64];
     double v;
-    int extra = 0;
+    int extra = 0, old_upgrade = 0;
     while (fgets(line, sizeof line, f)) {
         int p, g, off;
         if (sscanf(line, "pile %d %d%n", &p, &g, &off) == 2 && p >= 1 && p <= NPILES) {
@@ -233,6 +245,10 @@ static void load(void) {
         }
         char w[WORD_LEN];
         int hn;
+        if (sscanf(line, "level %d %d", &p, &hn) == 2 && p >= 1 && p <= NPILES) {
+            piles[p - 1].level = hn < 0 ? 0 : hn > MAX_LEVEL ? MAX_LEVEL : hn;
+            continue;
+        }
         if (sscanf(line, "held %d %23s %d", &p, w, &hn) == 3 && p >= 1 && p <= NPILES) {
             snprintf(piles[p - 1].held, WORD_LEN, "%s", w);
             piles[p - 1].held_n = hn < 0 ? 0 : hn;
@@ -247,12 +263,14 @@ static void load(void) {
         else if (!strcmp(k, "typos")) st.typos = (long)v;
         else if (!strcmp(k, "by_golem")) st.by_golem = (long)v;
         else if (!strcmp(k, "lost")) st.lost = (long)v;
-        else if (!strcmp(k, "upgrade")) upgraded = v != 0;
+        else if (!strcmp(k, "upgrade")) old_upgrade = v != 0;   // old saves: one upgrade for all
         else if (!strcmp(k, "sun")) sun = v != 0;
     }
     fclose(f);
     for (int p = 0; p < NPILES && extra > 0; p++)       // spare golems go to free piles
         if (!piles[p].golem) { piles[p].golem = 1; ngolems++; extra--; }
+    for (int p = 0; p < NPILES; p++)
+        if (piles[p].golem && old_upgrade && !piles[p].level) piles[p].level = 1;
     for (int p = 0; p < NPILES; p++)                    // a word held with no golem goes back
         if (!piles[p].golem && piles[p].held[0]) {
             if (piles[p].n < PMAX) snprintf(piles[p].b[piles[p].n++].text, WORD_LEN, "%s", piles[p].held);
@@ -428,7 +446,7 @@ static void tick(double t, double dt) {
             pl->held_n = 0;
             pl->prog = 0;
         }
-        pl->prog += cfg.golem_speed * (upgraded ? cfg.upgrade_mult : 1) * dt;
+        pl->prog += dt / cfg.golem_secs[pl->level];
         while (pl->prog >= 1) {
             pl->prog -= 1;
             if (++pl->held_n >= (int)strlen(pl->held)) {
@@ -472,6 +490,19 @@ static void tick(double t, double dt) {
 
 // ---------------------------------------------------------------- typing
 
+// the next upgrade of the golem at pile p, 0 if none (no golem or the top level)
+static double upgrade_price(int p) {
+    return piles[p].golem && piles[p].level < MAX_LEVEL ? cfg.upgrade_cost[piles[p].level + 1] : 0;
+}
+static double cheapest_upgrade(void) {
+    double best = 0;
+    for (int p = 0; p < NPILES; p++) {
+        double c = upgrade_price(p);
+        if (c > 0 && (best == 0 || c < best)) best = c;
+    }
+    return best;
+}
+
 // What can be typed now: the top word of each pile, the cow's phrase, the shop.
 enum { T_WORD, T_SHOO, T_GOLEM, T_UPGRADE, T_SUN };
 typedef int (*TargetFn)(const char *s, int kind, int idx, void *ctx);
@@ -481,7 +512,7 @@ static int each_target(TargetFn f, void *ctx) {
         if (piles[p].n && f(piles[p].b[piles[p].n - 1].text, T_WORD, p, ctx)) return 1;
     if (cow.on && !cow.eating && f(SHOOS[cow.shoo], T_SHOO, 0, ctx)) return 1;
     if (ngolems < NPILES && f("golem", T_GOLEM, 0, ctx)) return 1;
-    if (ngolems && !upgraded && f("upgrade", T_UPGRADE, 0, ctx)) return 1;
+    if (cheapest_upgrade() > 0 && f("upgrade", T_UPGRADE, 0, ctx)) return 1;
     return !sun && f("sun", T_SUN, 0, ctx);
 }
 
@@ -511,6 +542,20 @@ static int biggest_free_pile(void) {
 
 static void typo(double t);
 
+static void upgrade_golem(int p, double t) {
+    double c = upgrade_price(p);
+    upgrading = 0;
+    if (c <= 0) {
+        typo(t);
+        say(t, piles[p].golem ? "this golem is at the top level" : "no golem at pile %d", p + 1);
+        return;
+    }
+    if (st.clouds < c) { say(t, "level %d costs %s" CLOUD ", you have %s", piles[p].level + 1, num(c), num(st.clouds)); return; }
+    st.clouds -= c;
+    piles[p].level++;
+    say(t, "golem %d: level %d, a letter every %gs", p + 1, piles[p].level, cfg.golem_secs[piles[p].level]);
+}
+
 static void put_golem(int p, double t) {
     if (p < 0) return;
     if (piles[p].golem) { typo(t); say(t, "pile %d has a golem already. press another number", p + 1); msg_until = t + 1e9; return; }
@@ -531,11 +576,16 @@ static void complete(double t) {
         st.total += cfg.shoo_value;
         new_shoo();
     } else if (h.kind == T_UPGRADE) {
-        if (st.clouds >= cfg.upgrade_cost) {
-            st.clouds -= cfg.upgrade_cost;
-            upgraded = 1;
-            say(t, "golems work %g times faster now", cfg.upgrade_mult);
-        } else say(t, "the upgrade costs %s" CLOUD ", you have %s", num(cfg.upgrade_cost), num(st.clouds));
+        int only = -1, n = 0;
+        for (int p = 0; p < NPILES; p++) if (upgrade_price(p) > 0) { only = p; n++; }
+        if (placing) say(t, "first put the golem you have: press 1-4");
+        else if (n == 1) upgrade_golem(only, t);          // one golem to upgrade: no need to ask
+        else {
+            upgrading = 1;
+            move_from = 0;
+            say(t, "upgrade which golem? press its pile number");
+            msg_until = t + 1e9;
+        }
     } else if (h.kind == T_SUN) {
         if (st.clouds >= cfg.sun_cost) {
             st.clouds -= cfg.sun_cost;
@@ -545,6 +595,7 @@ static void complete(double t) {
     } else {
         double p = golem_price();
         if (placing) say(t, "first put the golem you have: press 1-4");
+        else if (upgrading) say(t, "first pick a golem to upgrade: press 1-4");
         else if (st.clouds >= p) {
             st.clouds -= p;
             ngolems++;
@@ -563,6 +614,7 @@ static void key(int ch, double t) {
     if (ch == 27) {                    // esc: clear; a golem waiting goes to the biggest pile
         clear_buf();
         move_from = 0;
+        if (upgrading) { upgrading = 0; msg_until = 0; }
         if (placing) put_golem(biggest_free_pile(), t);
         return;
     }
@@ -571,6 +623,7 @@ static void key(int ch, double t) {
     if (blen == 0 && ch >= '1' && ch <= '0' + NPILES) {   // pile numbers: golems
         int p = ch - '1';
         if (placing) put_golem(p, t);
+        else if (upgrading) upgrade_golem(p, t);
         else if (!move_from) {
             if (piles[p].golem) { move_from = p + 1; say(t, "move a golem from pile %d to... (1-4)", p + 1); msg_until = t + 1e9; }
             else typo(t);
@@ -582,6 +635,7 @@ static void key(int ch, double t) {
             else {                       // the golem walks over with the word in its hands
                 Pile *a = &piles[from], *b = &piles[p];
                 b->golem = 1; a->golem = 0;
+                b->level = a->level; a->level = 0;
                 memcpy(b->held, a->held, WORD_LEN); b->held_n = a->held_n; b->prog = a->prog;
                 a->held[0] = '\0'; a->held_n = 0; a->prog = 0;
                 say(t, "a golem went from pile %d to %d", from + 1, p + 1);
@@ -706,12 +760,15 @@ static void draw(double t) {
         snprintf(s, sizeof s, "%d", p + 1);
         int lx = c - pw / 2;
         attr_t lab = (placing && !pl->golem) || (move_from && !pl->golem) || move_from == p + 1
+                   || (upgrading && upgrade_price(p) > 0)
                    ? COLOR_PAIR(C_TYPED) | A_BOLD | A_REVERSE : DIM;
         put(sh + 1, lx, s, lab);
         if (pl->golem) {
             // ◖•‿•◗ rai|n       the golem, the word in its hands
             //       ━━━━━──     and how far it got
             putu(sh + 1, lx + 2, pl->held[0] ? "◖•‿•◗" : "◖-‿-◗", COLOR_PAIR(C_GOLEM) | A_BOLD);
+            for (int l = 0; l < MAX_LEVEL; l++)            // ★★☆ under the golem: its level
+                putu(sh + 2, lx + 3 + l, l < pl->level ? "★" : "☆", l < pl->level ? COLOR_PAIR(C_CORN) | A_BOLD : DIM);
             if (pl->held[0]) {
                 int len = (int)strlen(pl->held), wx = lx + 8;
                 for (int i = 0; i < len; i++) {
@@ -802,11 +859,11 @@ static void draw(double t) {
             if (y >= 1) putu(y, pops[p].x < 0 ? 0 : pops[p].x, pops[p].text, COLOR_PAIR(pops[p].golem ? C_GOLEM : C_CLOUD) | A_BOLD);
         }
 
-    // the shop line: golem 115☁ (1)   upgrade 200☁   sun 1000☁
+    // the shop line: golem 575☁ (1)   upgrade 1000☁   sun 10000☁
     int row = g + 1, x = 1;
     if (ngolems < NPILES) x = shop_item(row, x, "golem", golem_price(), ngolems);
     else { put(row, x, "golems 4/4", DIM); x += 14; }
-    if (ngolems && !upgraded) x = shop_item(row, x, "upgrade", cfg.upgrade_cost, 0);
+    if (cheapest_upgrade() > 0) x = shop_item(row, x, "upgrade", cheapest_upgrade(), 0);
     if (!sun) x = shop_item(row, x, "sun", cfg.sun_cost, 0);
     if (ngolems && x + 40 < W) put(row, x, "13 = move a golem from pile 1 to 3", DIM);
 
@@ -820,7 +877,7 @@ static void draw(double t) {
                                      : "esc clears  ·  ctrl+c saves and quits";
     int hx = W - (int)strlen(hint) - 1;
     if (hx < 3 + blen + 3) hx = 3 + blen + 3;
-    putu(iy, hx, hint, placing || move_from ? COLOR_PAIR(C_GOLEM) | A_BOLD : DIM);
+    putu(iy, hx, hint, placing || move_from || upgrading ? COLOR_PAIR(C_GOLEM) | A_BOLD : DIM);
     move(iy, 3 + blen);
     refresh();
 }

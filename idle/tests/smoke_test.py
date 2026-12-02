@@ -97,8 +97,8 @@ with tempfile.TemporaryDirectory() as tmp:
     stop(pid, fd, stream)
 
     # a golem on pile 2 types its words
-    pid, fd, screen, stream = start(tmp, "spawn_every = 0.3\nfly_secs = 0.3\ncow_first_delay = 99\ngolem_speed = 8\n",
-                                    sav="clouds 150\n")
+    pid, fd, screen, stream = start(tmp, "spawn_every = 0.3\nfly_secs = 0.3\ncow_first_delay = 99\ngolem_secs = 0.125\n",
+                                    sav="clouds 600\n")
     pump(fd, stream, 0.5)
     typ(fd, stream, "golem"); pump(fd, stream, 0.1)
     check("which pile" in text(screen), "buying a golem asks for a pile")
@@ -111,8 +111,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check("clouds 50" in sav.replace(".000", "") or re.search(r"clouds (\d+)", sav), "clouds saved")
 
     # one golem per pile; the word in its hands is out of your reach
-    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\ngolem_speed = 0.05\n",
-                                    sav="clouds 300\npile 2 0 rain milk\n")
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\ngolem_secs = 20\n",
+                                    sav="clouds 1200\npile 2 0 rain milk\n")
     pump(fd, stream, 0.4)
     typ(fd, stream, "golem"); typ(fd, stream, "2"); pump(fd, stream, 0.5)
     check("◖•‿•◗ milk" in text(screen), "the golem holds 'milk', the top word")
@@ -129,26 +129,35 @@ with tempfile.TemporaryDirectory() as tmp:
     has_ru = subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.lower().replace("-", "").find("ru_ru.utf8") >= 0 \
              or os.path.exists(os.path.join(os.environ.get("LOCPATH", "/nonexistent"), "ru_RU.UTF-8"))
     if has_ru:
-        pid, fd, screen, stream = start(tmp, "golem_speed = 0.9\nspawn_every = 99\ncow_first_delay = 99\n",
+        pid, fd, screen, stream = start(tmp, "golem_secs = 1.1\nspawn_every = 99\ncow_first_delay = 99\n",
                                         sav="clouds 0\npile 1 1 hen\n", lang="ru_RU.UTF-8")
         pump(fd, stream, 4.5)
-        check(stat(screen, "words") >= 1, "ru_RU locale: golem_speed = 0.9 is read as 0.9, not 0")
+        check(stat(screen, "words") >= 1, "ru_RU locale: golem_secs = 1.1 is read as 1.1, not 1")
         stop(pid, fd, stream)
     else:
         print("skip ru_RU locale check (no such locale here)")
 
-    # upgrade and sun: bought once, saved, gone from the shop
+    # upgrades: per golem, 3 levels; the sun
     pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n",
-                                    sav="clouds 1300\npile 1 1 rain\n")
+                                    sav="clouds 20000\npile 1 1 rain\npile 3 1 egg\n")
     pump(fd, stream, 0.5)
-    check("upgrade 200" in screen.display[-2] and "sun 1000" in screen.display[-2], "upgrade and sun in the shop")
-    typ(fd, stream, "upgrade"); typ(fd, stream, "sun"); pump(fd, stream, 0.3)
-    check("upgrade" not in screen.display[-2] and "sun 1000" not in screen.display[-2], "bought: gone from the shop")
-    check("☀" in text(screen), "the sun is drawn")
-    print("\n".join(screen.display[:5])); print(screen.display[-2])
+    check("upgrade 1000" in screen.display[-2] and "sun 10k" in screen.display[-2], "upgrade and sun in the shop")
+    typ(fd, stream, "upgrade"); pump(fd, stream, 0.1)
+    check("which golem" in text(screen), "two golems: asks which one")
+    typ(fd, stream, "2"); pump(fd, stream, 0.1)
+    check("no golem at pile 2" in text(screen), "pile 2 has no golem")
+    for k in ["upgrade", "3", "upgrade", "3", "upgrade", "3"]: typ(fd, stream, k)
+    pump(fd, stream, 0.2)
+    check("★★★" in text(screen), "golem 3 at level 3")
+    typ(fd, stream, "upgrade"); pump(fd, stream, 0.1)
+    check("which golem" not in text(screen), "one golem left to upgrade: no question")
+    typ(fd, stream, "sun"); pump(fd, stream, 0.3)
+    check("☀" in text(screen) and "sun 10k" not in screen.display[-2], "the sun is up")
     stop(pid, fd, stream)
     sav = open(os.path.join(tmp, "s.sav")).read()
-    check("upgrade 1" in sav and "sun 1" in sav and "clouds 100." in sav, "saved: upgrade 1, sun 1, 100 clouds left")
+    # 20000 - 1000 - 1500 - 5000 (golem 3) - 1000 (golem 1) - 10000 (sun) = 1500
+    check("level 3 3" in sav and "level 1 1" in sav and "sun 1" in sav and "clouds 1500." in sav,
+          "saved: levels 3 and 1, the sun, 1500 clouds left")
 
 print("all ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)
