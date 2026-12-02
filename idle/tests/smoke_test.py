@@ -110,6 +110,21 @@ with tempfile.TemporaryDirectory() as tmp:
     check(m and int(m.group(1)) >= 3, f"the golem typed {m.group(1) if m else 0} words")
     check("clouds 50" in sav.replace(".000", "") or re.search(r"clouds (\d+)", sav), "clouds saved")
 
+    # one golem per pile; the word in its hands is out of your reach
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\ngolem_speed = 0.05\n",
+                                    sav="clouds 300\npile 2 0 rain milk\n")
+    pump(fd, stream, 0.4)
+    typ(fd, stream, "golem"); typ(fd, stream, "2"); pump(fd, stream, 0.5)
+    check("◖•‿•◗ milk" in text(screen), "the golem holds 'milk', the top word")
+    typ(fd, stream, "milk"); pump(fd, stream, 0.1); typ(fd, stream, "\x1b")
+    check(stat(screen, "words") == 0, "you can't type the golem's word")
+    typ(fd, stream, "golem"); typ(fd, stream, "2"); pump(fd, stream, 0.2)
+    check("has a golem already" in text(screen), "a second golem can't stand at pile 2")
+    typ(fd, stream, "3"); pump(fd, stream, 0.2)
+    stop(pid, fd, stream)
+    sav = open(os.path.join(tmp, "s.sav")).read()
+    check("pile 2 1 rain" in sav and "pile 3 1" in sav and "held 2 milk 0" in sav, "saved: golems on 2 and 3, milk in hands")
+
     # upgrade and sun: bought once, saved, gone from the shop
     pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n",
                                     sav="clouds 1300\npile 1 1 rain\n")

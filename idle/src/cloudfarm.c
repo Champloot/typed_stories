@@ -5,8 +5,10 @@
 // Each word gives clouds (☁). A cow walks from the left towards the corn;
 // type the phrase in its bubble to send it back. If it gets there, it eats
 // the corn and no words come for a while.
-// Type "golem" to buy a golem, then a pile number to put it there: it types
-// that pile's words, slowly. Two digits ("13") move a golem from pile 1 to 3.
+// Type "golem" to buy a golem, then a pile number to put it there (one golem
+// per pile). It takes the top word off the pile into its hands and types it,
+// slowly; nothing can knock that word out. Two digits ("13") move a golem
+// from pile 1 to 3, with the word it holds.
 // "upgrade" makes golems faster, "sun" makes words come faster (once each).
 
 #define _POSIX_C_SOURCE 200809L
@@ -42,7 +44,7 @@ static struct {
     .cow_speed = 3.2, .cow_speedup = 0.2, .cow_push = 10, .cow_back_speed = 40,
     .cow_first_delay = 25, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
-    .golem_cost = 100, .golem_growth = 1.15, .golem_speed = 0.7,
+    .golem_cost = 100, .golem_growth = 1.15, .golem_speed = 0.5,
     .upgrade_cost = 200, .upgrade_mult = 1.5, .sun_cost = 1000, .sun_mult = 2,
     .autosave_secs = 30,
 };
@@ -108,8 +110,15 @@ static void cfg_load(void) {
 #define WORD_LEN 24
 #define MAXFLY 16
 
-typedef struct { char text[WORD_LEN]; int golem; } Brick;   // golem: letters a golem typed
-typedef struct { Brick b[PMAX]; int n, golems; double prog; } Pile;
+typedef struct { char text[WORD_LEN]; } Brick;
+typedef struct {
+    Brick b[PMAX];
+    int n;
+    int golem;              // 0 or 1: one golem per pile
+    char held[WORD_LEN];    // the word in the golem's hands ("" = none)
+    int held_n;             // letters of it typed
+    double prog;            // 0..1 of the next letter
+} Pile;
 typedef struct { char text[WORD_LEN]; double born; int pile; } Flyer;
 typedef struct { char text[24]; int x, y; double born; int golem; } Pop;
 
@@ -198,9 +207,10 @@ static void save(void) {
     fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nupgrade %d\nsun %d\n",
             st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, upgraded, sun);
     for (int p = 0; p < NPILES; p++) {
-        fprintf(f, "pile %d %d", p + 1, piles[p].golems);
+        fprintf(f, "pile %d %d", p + 1, piles[p].golem);
         for (int i = 0; i < piles[p].n; i++) fprintf(f, " %s", piles[p].b[i].text);
         fputc('\n', f);
+        if (piles[p].held[0]) fprintf(f, "held %d %s %d\n", p + 1, piles[p].held, piles[p].held_n);
     }
     if (fclose(f) == 0) rename(tmp, save_path);
 }
@@ -210,15 +220,22 @@ static void load(void) {
     if (!f) return;
     char line[2048], k[64];
     double v;
+    int extra = 0;
     while (fgets(line, sizeof line, f)) {
         int p, g, off;
         if (sscanf(line, "pile %d %d%n", &p, &g, &off) == 2 && p >= 1 && p <= NPILES) {
             Pile *pl = &piles[p - 1];
-            pl->golems = g < 0 ? 0 : g;
-            ngolems += pl->golems;
+            if (g > 0) { pl->golem = 1; ngolems++; extra += g - 1; }   // old saves: several per pile
             char *s = strtok(line + off, " \t\r\n");
             for (; s && pl->n < PMAX; s = strtok(NULL, " \t\r\n"))
                 snprintf(pl->b[pl->n++].text, WORD_LEN, "%s", s);
+            continue;
+        }
+        char w[WORD_LEN];
+        int hn;
+        if (sscanf(line, "held %d %23s %d", &p, w, &hn) == 3 && p >= 1 && p <= NPILES) {
+            snprintf(piles[p - 1].held, WORD_LEN, "%s", w);
+            piles[p - 1].held_n = hn < 0 ? 0 : hn;
             continue;
         }
         if (sscanf(line, "%63s %lf", k, &v) != 2) continue;
@@ -234,6 +251,13 @@ static void load(void) {
         else if (!strcmp(k, "sun")) sun = v != 0;
     }
     fclose(f);
+    for (int p = 0; p < NPILES && extra > 0; p++)       // spare golems go to free piles
+        if (!piles[p].golem) { piles[p].golem = 1; ngolems++; extra--; }
+    for (int p = 0; p < NPILES; p++)                    // a word held with no golem goes back
+        if (!piles[p].golem && piles[p].held[0]) {
+            if (piles[p].n < PMAX) snprintf(piles[p].b[piles[p].n++].text, WORD_LEN, "%s", piles[p].held);
+            piles[p].held[0] = '\0';
+        }
 }
 
 // ---------------------------------------------------------------- layout
@@ -287,7 +311,7 @@ static const char *const CORN_DEAD[] = {
 static int W, H;
 
 static int ground(void) { return H - 3; }
-static int shelf(void) { return ground() - COW_H - 5; }   // 3 rows of bubble + labels row + a gap
+static int shelf(void) { return ground() - COW_H - 6; }   // labels, golem progress, a gap, 3 rows of bubble
 static int pile_max(void) { int m = shelf() - 2; return m < 1 ? 1 : m > PMAX ? PMAX : m; }
 static int pile_cx(int p) { return W * (2 * p + 1) / (2 * NPILES); }
 static int corn_x(void) { return W - 2 - CORN_W; }
@@ -304,17 +328,21 @@ static void pop(const char *text, int x, int y, int golem, double t) {
         }
 }
 
-// the top word of pile p is typed (by you or by a golem)
-static void collect(int p, int by_golem, double t) {
-    Pile *pl = &piles[p];
-    if (!pl->n) return;
+static void earn(int x, int y, int by_golem, double t) {
     char s[32];
     snprintf(s, sizeof s, "+%s" CLOUD, num(cfg.word_value));
-    pop(s, pile_cx(p) - 2, pile_y(pl->n - 1), by_golem, t);
+    pop(s, x, y, by_golem, t);
     st.clouds += cfg.word_value;
     st.total += cfg.word_value;
     st.words++;
     if (by_golem) st.by_golem++;
+}
+
+// you typed the top word of pile p
+static void collect(int p, double t) {
+    Pile *pl = &piles[p];
+    if (!pl->n) return;
+    earn(pile_cx(p) - 2, pile_y(pl->n - 1), 0, t);
     pl->n--;
 }
 
@@ -322,6 +350,7 @@ static int word_in_play(const char *s) {
     for (int p = 0; p < NPILES; p++)
         for (int i = 0; i < piles[p].n; i++)
             if (!strcmp(piles[p].b[i].text, s)) return 1;
+    for (int p = 0; p < NPILES; p++) if (!strcmp(piles[p].held, s)) return 1;
     for (int i = 0; i < nfly; i++) if (!strcmp(fly[i].text, s)) return 1;
     return 0;
 }
@@ -365,7 +394,6 @@ static void land(int i, double t) {
     }
     Brick *b = &pl->b[pl->n++];
     snprintf(b->text, sizeof b->text, "%s", f.text);
-    b->golem = 0;
 }
 
 static double cow_speed(void) {
@@ -390,15 +418,25 @@ static void tick(double t, double dt) {
         next_spawn = t + cfg.spawn_every / (sun ? cfg.sun_mult : 1);
     }
 
-    // golems type the top word of their pile
+    // a golem takes the top word into its hands and types it
     for (int p = 0; p < NPILES; p++) {
         Pile *pl = &piles[p];
-        if (!pl->golems || !pl->n) { pl->prog = 0; continue; }
-        pl->prog += pl->golems * cfg.golem_speed * (upgraded ? cfg.upgrade_mult : 1) * dt;
-        while (pl->prog >= 1 && pl->n) {
+        if (!pl->golem) continue;
+        if (!pl->held[0]) {
+            if (!pl->n) { pl->prog = 0; continue; }
+            snprintf(pl->held, WORD_LEN, "%s", pl->b[--pl->n].text);
+            pl->held_n = 0;
+            pl->prog = 0;
+        }
+        pl->prog += cfg.golem_speed * (upgraded ? cfg.upgrade_mult : 1) * dt;
+        while (pl->prog >= 1) {
             pl->prog -= 1;
-            Brick *b = &pl->b[pl->n - 1];
-            if (++b->golem >= (int)strlen(b->text)) collect(p, 1, t);
+            if (++pl->held_n >= (int)strlen(pl->held)) {
+                earn(pile_cx(p) + 4, shelf() + 1, 1, t);
+                pl->held[0] = '\0';
+                pl->prog = 0;
+                break;
+            }
         }
     }
 
@@ -442,7 +480,7 @@ static int each_target(TargetFn f, void *ctx) {
     for (int p = 0; p < NPILES; p++)
         if (piles[p].n && f(piles[p].b[piles[p].n - 1].text, T_WORD, p, ctx)) return 1;
     if (cow.on && !cow.eating && f(SHOOS[cow.shoo], T_SHOO, 0, ctx)) return 1;
-    if (f("golem", T_GOLEM, 0, ctx)) return 1;
+    if (ngolems < NPILES && f("golem", T_GOLEM, 0, ctx)) return 1;
     if (ngolems && !upgraded && f("upgrade", T_UPGRADE, 0, ctx)) return 1;
     return !sun && f("sun", T_SUN, 0, ctx);
 }
@@ -464,14 +502,19 @@ static int exact_fn(const char *s, int kind, int idx, void *ctx) {
 
 static void clear_buf(void) { blen = 0; buf[0] = '\0'; }
 
-static int biggest_pile(void) {
-    int pick = 0;
-    for (int p = 1; p < NPILES; p++) if (piles[p].n > piles[pick].n) pick = p;
+static int biggest_free_pile(void) {
+    int pick = -1;
+    for (int p = 0; p < NPILES; p++)
+        if (!piles[p].golem && (pick < 0 || piles[p].n > piles[pick].n)) pick = p;
     return pick;
 }
 
+static void typo(double t);
+
 static void put_golem(int p, double t) {
-    piles[p].golems++;
+    if (p < 0) return;
+    if (piles[p].golem) { typo(t); say(t, "pile %d has a golem already. press another number", p + 1); msg_until = t + 1e9; return; }
+    piles[p].golem = 1;
     placing = 0;
     say(t, "the golem stands at pile %d", p + 1);
 }
@@ -480,7 +523,7 @@ static void complete(double t) {
     Hit h = {buf, -1, -1};
     if (!each_target(exact_fn, &h)) return;
     if (h.kind == T_WORD) {
-        collect(h.idx, 0, t);
+        collect(h.idx, t);
     } else if (h.kind == T_SHOO) {
         cow.back += cfg.cow_push;
         st.shoos++;
@@ -520,7 +563,7 @@ static void key(int ch, double t) {
     if (ch == 27) {                    // esc: clear; a golem waiting goes to the biggest pile
         clear_buf();
         move_from = 0;
-        if (placing) put_golem(biggest_pile(), t);
+        if (placing) put_golem(biggest_free_pile(), t);
         return;
     }
     if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) { if (blen) buf[--blen] = '\0'; return; }
@@ -529,13 +572,20 @@ static void key(int ch, double t) {
         int p = ch - '1';
         if (placing) put_golem(p, t);
         else if (!move_from) {
-            if (piles[p].golems) { move_from = p + 1; say(t, "move a golem from pile %d to... (1-4)", p + 1); msg_until = t + 1e9; }
+            if (piles[p].golem) { move_from = p + 1; say(t, "move a golem from pile %d to... (1-4)", p + 1); msg_until = t + 1e9; }
             else typo(t);
         } else {
             int from = move_from - 1;
             move_from = 0;
-            if (from != p) { piles[from].golems--; piles[p].golems++; say(t, "a golem went from pile %d to %d", from + 1, p + 1); }
-            else msg_until = 0;
+            if (from == p) msg_until = 0;
+            else if (piles[p].golem) { typo(t); say(t, "pile %d has a golem already", p + 1); }
+            else {                       // the golem walks over with the word in its hands
+                Pile *a = &piles[from], *b = &piles[p];
+                b->golem = 1; a->golem = 0;
+                memcpy(b->held, a->held, WORD_LEN); b->held_n = a->held_n; b->prog = a->prog;
+                a->held[0] = '\0'; a->held_n = 0; a->prog = 0;
+                say(t, "a golem went from pile %d to %d", from + 1, p + 1);
+            }
         }
         return;
     }
@@ -654,11 +704,29 @@ static void draw(double t) {
         int c = pile_cx(p);
         hline_u(sh, c - pw / 2, pw, "▀", COLOR_PAIR(C_GROUND));
         snprintf(s, sizeof s, "%d", p + 1);
-        attr_t lab = placing || move_from ? COLOR_PAIR(C_TYPED) | A_BOLD | A_REVERSE : DIM;
-        put(sh + 1, c - 1, s, lab);
-        if (pl->golems) {
-            putu(sh + 1, c + 1, "◖•‿•◗", COLOR_PAIR(C_GOLEM) | A_BOLD);
-            if (pl->golems > 1) { snprintf(s, sizeof s, "×%d", pl->golems); putu(sh + 1, c + 6, s, COLOR_PAIR(C_GOLEM)); }
+        int lx = c - pw / 2;
+        attr_t lab = (placing && !pl->golem) || (move_from && !pl->golem) || move_from == p + 1
+                   ? COLOR_PAIR(C_TYPED) | A_BOLD | A_REVERSE : DIM;
+        put(sh + 1, lx, s, lab);
+        if (pl->golem) {
+            // ◖•‿•◗ rai|n       the golem, the word in its hands
+            //       ━━━━━──     and how far it got
+            putu(sh + 1, lx + 2, pl->held[0] ? "◖•‿•◗" : "◖-‿-◗", COLOR_PAIR(C_GOLEM) | A_BOLD);
+            if (pl->held[0]) {
+                int len = (int)strlen(pl->held), wx = lx + 8;
+                for (int i = 0; i < len; i++) {
+                    char ch[2] = {pl->held[i], 0};
+                    attr_t a = i < pl->held_n ? COLOR_PAIR(C_GOLEM) | A_BOLD
+                             : i == pl->held_n ? A_BOLD | A_UNDERLINE : DIM;
+                    put(sh + 1, wx + i, ch, a);
+                }
+                double done = (pl->held_n + pl->prog) / len;   // 0..1 of the whole word
+                double fill = done * len;                     // one cell per letter, half cells too
+                for (int i = 0; i < len && wx + i < W; i++) {
+                    const char *c2 = fill >= i + 1 ? "━" : fill >= i + 0.5 ? "╸" : "─";
+                    putu(sh + 2, wx + i, c2, fill >= i + 0.5 ? COLOR_PAIR(C_GOLEM) | A_BOLD : DIM);
+                }
+            }
         }
         for (int i = 0; i < pl->n; i++) {
             Brick *b = &pl->b[i];
@@ -668,7 +736,7 @@ static void draw(double t) {
             attr_t a = top ? COLOR_PAIR(C_TOP) | A_BOLD : COLOR_PAIR(C_BRICK);
             put(y, x, " ", a);
             put(y, x + len + 1, " ", a);
-            if (top) word_at(y, x + 1, b->text, b->golem, a);
+            if (top) word_at(y, x + 1, b->text, 0, a);
             else put(y, x + 1, b->text, a);
         }
         if (pl->n >= pile_max()) put(pile_y(pl->n - 1) - 1, c - 2, "full", COLOR_PAIR(C_DANGER) | A_BOLD);
@@ -736,7 +804,8 @@ static void draw(double t) {
 
     // the shop line: golem 115☁ (1)   upgrade 200☁   sun 1000☁
     int row = g + 1, x = 1;
-    x = shop_item(row, x, "golem", golem_price(), ngolems);
+    if (ngolems < NPILES) x = shop_item(row, x, "golem", golem_price(), ngolems);
+    else { put(row, x, "golems 4/4", DIM); x += 14; }
     if (ngolems && !upgraded) x = shop_item(row, x, "upgrade", cfg.upgrade_cost, 0);
     if (!sun) x = shop_item(row, x, "sun", cfg.sun_cost, 0);
     if (ngolems && x + 40 < W) put(row, x, "13 = move a golem from pile 1 to 3", DIM);
@@ -829,7 +898,7 @@ int main(void) {
         if (t - last_save > cfg.autosave_secs) { save(); last_save = t; }
     }
     endwin();
-    if (placing) piles[biggest_pile()].golems++;   // don't lose a bought golem
+    if (placing) { int p = biggest_free_pile(); if (p >= 0) piles[p].golem = 1; }   // don't lose a bought golem
     save();
     printf("saved: %s " CLOUD ", %ld words typed\n", num(st.clouds), st.words);
     return 0;
