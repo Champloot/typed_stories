@@ -1,5 +1,5 @@
 """Plays cloudfarm in a fake terminal: piles, the stack rule, the cow, a golem, saving."""
-import os, pty, re, select, signal, sys, tempfile, time, fcntl, struct, termios
+import os, pty, re, select, signal, subprocess, sys, tempfile, time, fcntl, struct, termios
 import pyte
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -7,11 +7,11 @@ BIN = os.path.join(HERE, "..", "cloudfarm")
 COLS, ROWS = 100, 30
 SHOOS = ["not today", "go home", "bad cow", "back off", "moo off", "scram", "shoo", "nope"]
 
-def start(tmp, ini, sav=None):
+def start(tmp, ini, sav=None, lang="C.UTF-8"):
     ini_path = os.path.join(tmp, "test.ini")
     open(ini_path, "w").write(ini)
     if sav is not None: open(os.path.join(tmp, "s.sav"), "w").write(sav)
-    env = dict(os.environ, TERM="xterm-color", LANG="C.UTF-8", LC_ALL="C.UTF-8",
+    env = dict(os.environ, TERM="xterm-color", LANG=lang, LC_ALL=lang,
                CLOUDFARM_INI=ini_path, CLOUDFARM_SAVE=os.path.join(tmp, "s.sav"), CLOUDFARM_SEED="7")
     pid, fd = pty.fork()
     if pid == 0:
@@ -124,6 +124,18 @@ with tempfile.TemporaryDirectory() as tmp:
     stop(pid, fd, stream)
     sav = open(os.path.join(tmp, "s.sav")).read()
     check("pile 2 1 rain" in sav and "pile 3 1" in sav and "held 2 milk 0" in sav, "saved: golems on 2 and 3, milk in hands")
+
+    # a locale with a decimal comma must not break "0.9" in the ini
+    has_ru = subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.lower().replace("-", "").find("ru_ru.utf8") >= 0 \
+             or os.path.exists(os.path.join(os.environ.get("LOCPATH", "/nonexistent"), "ru_RU.UTF-8"))
+    if has_ru:
+        pid, fd, screen, stream = start(tmp, "golem_speed = 0.9\nspawn_every = 99\ncow_first_delay = 99\n",
+                                        sav="clouds 0\npile 1 1 hen\n", lang="ru_RU.UTF-8")
+        pump(fd, stream, 4.5)
+        check(stat(screen, "words") >= 1, "ru_RU locale: golem_speed = 0.9 is read as 0.9, not 0")
+        stop(pid, fd, stream)
+    else:
+        print("skip ru_RU locale check (no such locale here)")
 
     # upgrade and sun: bought once, saved, gone from the shop
     pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n",

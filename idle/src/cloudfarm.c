@@ -830,7 +830,8 @@ static void draw(double t) {
 static void on_signal(int sig) { (void)sig; quit = 1; }
 
 int main(void) {
-    setlocale(LC_ALL, "");
+    setlocale(LC_ALL, "");          // UTF-8 for ncursesw (☁, ▀, the bubble)...
+    setlocale(LC_NUMERIC, "C");     // ...but numbers with a dot: in ru_RU "0.5" would read as 0
     cfg_load();
     for (int i = 0; i < NWORDS; i++) {
         if (!strcmp(WORDS[i], "golem") || !strcmp(WORDS[i], "upgrade") || !strcmp(WORDS[i], "sun")) {
