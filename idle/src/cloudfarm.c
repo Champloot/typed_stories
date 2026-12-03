@@ -7,7 +7,7 @@
 // the corn and no words come for a while.
 // Shop items start with a colon, so they never clash with words.
 // Type ":golem" to buy a golem, then a pile number to put it there (one golem
-// per pile). It takes the top word off the pile into its hands and types it,
+// per pile). It takes the bottom word off the pile into its hands and types it,
 // slowly; nothing can knock that word out. Two digits ("13") move a golem
 // from pile 1 to 3, with the word it holds.
 // ":upgrade", then a pile number: that golem types faster (3 levels each).
@@ -590,19 +590,23 @@ static void tick(double t, double dt) {
         }
     }
 
-    // a golem takes the top word into its hands and types it
+    // a golem takes the bottom word into its hands and types it
     for (int p = 0; p < NPILES; p++) {
         Pile *pl = &piles[p];
         if (!pl->golem) continue;
         if (!pl->held[0]) {
             if (!pl->n) { pl->prog = 0; pl->take_at = 0; continue; }
             // you are typing the top word: the golem waits until you finish or erase it
-            if (pl->lock == pl->n) { pl->prog = 0; pl->take_at = 0; continue; }
+            // it takes the bottom word; if that's the one you are typing, it waits
+            if (pl->lock == 1) { pl->prog = 0; pl->take_at = 0; continue; }
             // a pause before it takes the word
             if (!pl->take_at) pl->take_at = t + cfg.golem_pause;
             if (t < pl->take_at) continue;
             pl->take_at = 0;
-            snprintf(pl->held, WORD_LEN, "%s", pl->b[--pl->n].text);
+            snprintf(pl->held, WORD_LEN, "%s", pl->b[0].text);
+            memmove(&pl->b[0], &pl->b[1], (size_t)(pl->n - 1) * sizeof *pl->b);
+            pl->n--;
+            if (pl->lock) pl->lock--;     // the word you are typing moved down one
             pl->held_n = 0;
             pl->prog = 0;
         }
