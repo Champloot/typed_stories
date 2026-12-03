@@ -53,6 +53,7 @@ static struct {
     double streak_on;                               // 0: no streak, typos cost nothing (for now)
     double cow_enter;                               // columns/s while the cow walks in from the edge
     double early_words, early_min, early_max;       // the first N words are this long
+    double boss_at, boss_cps, boss_growth, boss_reward, boss_loss, speed;
 } cfg = {
     .spawn_min = 2, .spawn_max = 5, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
     .cow_speed = 2, .cow_push = 20, .cow_back_speed = 40,
@@ -68,6 +69,7 @@ static struct {
     .autosave_secs = 30,
     .streak_first = 2, .streak_max = 1024, .streak_loss = 0, .shield_words = 10, .streak_on = 1, .cow_enter = 10,
     .early_words = 100, .early_min = 3, .early_max = 6,
+    .boss_at = 200, .boss_cps = 3, .boss_growth = 1.1, .boss_reward = 5, .boss_loss = 0.25, .speed = 1,
 };
 
 static void cfg_set(const char *key, double v) {
@@ -90,7 +92,9 @@ static void cfg_set(const char *key, double v) {
         {"streak_first", &cfg.streak_first}, {"streak_max", &cfg.streak_max},
         {"streak_loss", &cfg.streak_loss}, {"shield_words", &cfg.shield_words},
         {"streak_on", &cfg.streak_on}, {"cow_enter", &cfg.cow_enter},
-        {"early_words", &cfg.early_words}, {"early_min", &cfg.early_min}, {"early_max", &cfg.early_max},
+        {"early_words", &cfg.early_words},
+        {"boss_at", &cfg.boss_at}, {"boss_cps", &cfg.boss_cps}, {"boss_growth", &cfg.boss_growth},
+        {"boss_reward", &cfg.boss_reward}, {"boss_loss", &cfg.boss_loss}, {"speed", &cfg.speed}, {"early_min", &cfg.early_min}, {"early_max", &cfg.early_max},
         {"golem_secs", &cfg.golem_secs[0]}, {"golem_secs_1", &cfg.golem_secs[1]},
         {"golem_secs_2", &cfg.golem_secs[2]}, {"golem_secs_3", &cfg.golem_secs[3]},
         {"upgrade_1", &cfg.upgrade_cost[1]}, {"upgrade_2", &cfg.upgrade_cost[2]},
@@ -163,6 +167,8 @@ typedef struct { char text[24]; int x, y; double born; int golem; } Pop;
 static struct {
     double clouds, total;
     long words, shoos, eaten, typos, by_golem, lost;
+    long heap;                  // words that fell off the piles: at boss_at, a boss
+    long bosses, boss_wins;
     long streak, best_streak;   // your clean words; a typo takes a part of it away
     int shield;                 // 0/1: takes one typo (earned at the top step)
     long shield_prog;           // words towards the next shield
@@ -220,6 +226,8 @@ static double msg_until;
 static volatile sig_atomic_t quit;
 static char save_path[PATH_MAX];
 
+static double gclock;      // game time: stops while you fight a boss
+
 static double now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -271,8 +279,8 @@ static void save(void) {
     snprintf(tmp, sizeof tmp, "%s.tmp", save_path);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
-    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nsun %d\nbushes %d\npiles %d\nstreak %ld\nbest_streak %ld\nshield %d\nshield_prog %ld\n",
-            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, sun, nbush, npiles, st.streak, st.best_streak, st.shield, st.shield_prog);
+    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nsun %d\nbushes %d\npiles %d\nstreak %ld\nbest_streak %ld\nshield %d\nshield_prog %ld\nheap %ld\nbosses %ld\nboss_wins %ld\n",
+            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, sun, nbush, npiles, st.streak, st.best_streak, st.shield, st.shield_prog, st.heap, st.bosses, st.boss_wins);
     for (int b = 0; b < nbush; b++) if (bush[b].crow) fprintf(f, "crow_on %d\n", b + 1);
     for (int p = 0; p < NPILES; p++) {
         fprintf(f, "pile %d %d", p + 1, piles[p].golem);
@@ -322,6 +330,9 @@ static void load(void) {
         else if (!strcmp(k, "streak")) st.streak = (long)v;
         else if (!strcmp(k, "best_streak")) st.best_streak = (long)v;
         else if (!strcmp(k, "shield")) st.shield = v != 0;
+        else if (!strcmp(k, "heap")) st.heap = (long)v;
+        else if (!strcmp(k, "bosses")) st.bosses = (long)v;
+        else if (!strcmp(k, "boss_wins")) st.boss_wins = (long)v;
         else if (!strcmp(k, "shield_prog")) st.shield_prog = (long)v;
         else if (!strcmp(k, "lost")) st.lost = (long)v;
         else if (!strcmp(k, "upgrade")) old_upgrade = v != 0;   // old saves: one upgrade for all
@@ -527,6 +538,7 @@ static void land(int i, double t) {
     if (f.pile >= npiles) return;
     if (pl->n >= pile_max()) {        // full: the bottom word falls out
         st.lost++;
+        st.heap++;                    // to the heap of lost words
         say(t, "pile %d is full: \"%s\" at the bottom is gone", f.pile + 1, pl->b[0].text);
         pop("*poof*", pile_cx(f.pile) + 8, pile_y(0), 0, t);   // beside the pile, not over it
         memmove(&pl->b[0], &pl->b[1], (size_t)(pl->n - 1) * sizeof *pl->b);
@@ -924,7 +936,11 @@ static void typo(double t) {
     if (st.streak < (long)cfg.streak_max) st.shield_prog = 0;   // off the top step: start over
 }
 
+static void boss_key(int ch, double t);
+static int boss_active(void);
+
 static void key(int ch, double t) {
+    if (boss_active()) { boss_key(ch, t); return; }
     if (ch == 27) {                    // esc: clear; a golem waiting goes to the biggest pile
         clear_buf();
         move_from = 0;
@@ -1055,7 +1071,10 @@ static int shop_item(int row, int x, const char *name, double price, int n) {
     return x + 4;
 }
 
+static void boss_draw(double t);
+
 static void draw(double t) {
+    if (boss_active()) { boss_draw(t); return; }
     erase();
     getmaxyx(stdscr, H, W);
     if (W < 60 || H < 22) {
@@ -1082,8 +1101,8 @@ static void draw(double t) {
         else if (st.shield) putu(0, x, "◈ shield", COLOR_PAIR(C_CLOUD) | A_BOLD);
         else { snprintf(s, sizeof s, "(shield in %ld)", (long)cfg.shield_words - st.shield_prog); put(0, x, s, DIM); }
     }
-    snprintf(s, sizeof s, "words %ld  shoos %ld  cow ate %ld  dropped %ld  typos %ld",
-             st.words, st.shoos, st.eaten, st.lost, st.typos);
+    snprintf(s, sizeof s, "heap %ld/%.0f  words %ld  shoos %ld  cow ate %ld  typos %ld",
+             st.heap, cfg.boss_at, st.words, st.shoos, st.eaten, st.typos);
     put(0, W - (int)strlen(s) - 1, s, DIM);
 
     // piles: a shelf, the number and the golems under it, words stacked on it
@@ -1217,7 +1236,7 @@ static void draw(double t) {
             if (!cow.eating && r == COW_H - 1 && ((int)(cow.x * 2) & 1) && cow.back <= 0) line = COW_LEGS2;
             sprite(y + r, x, line, a);
         }
-        char sum_s[64];                   // "(3 + 4) * 2 = ?", with your digits instead of ?
+        char sum_s[96];                   // "(3 + 4) * 2 = ?", with your digits instead of ?
         int mine = blen && !strncmp(cow.answer, buf, (size_t)blen);
         snprintf(sum_s, sizeof sum_s, "%s = %s", cow.sum, mine ? buf : "?");
         const char *say_s = cow.eating ? "munch munch" : sum_s;
@@ -1262,6 +1281,136 @@ static void draw(double t) {
 }
 
 // ---------------------------------------------------------------- main
+
+// ---------------------------------------------------------------- the boss
+//
+// The heap of lost words (fallen off the piles) wakes up at boss_at words.
+// It shows a passage; you and it type the same text, it at boss_cps
+// letters a second. Get to the end first: the heap is gone and you get
+// boss_reward clouds per word in it. Lose: the heap is gone too, and so is
+// boss_loss of your clouds. Each next boss is boss_growth faster.
+
+static const char *const PASSAGES[] = {
+    "the corn grew tall and the cow grew bold, and every morning the farmer counted the clouds that drifted over the barn like slow white sheep.",
+    "a scarecrow once told a crow that the wind was only borrowed. the crow laughed, took the hat, and flew off into the rain with it.",
+    "nobody knows where the words come from. some say the corn dreams them, some say the sun drops them, and the cow only says moo.",
+    "the golems never sleep. they stand by the piles with their stone hands open, and they type and type until the last word is gone.",
+    "when the heap of lost words grows too high, it wakes up. it has no face, only a hunger for letters, and it types faster than rain.",
+    "every farmer learns three things: water the roots, mind the cow, and never leave a word on the ground for longer than a night.",
+    "the old barn creaks in the wind. inside, the hay smells of summer, the hens argue about nothing, and a lantern swings on its hook.",
+    "far past the fields there is a hill where the clouds sleep. at dawn they roll down to the farm, heavy with words that want typing.",
+    "the cow does not hate you. the cow simply loves corn more than it loves rules, and it has never once been asked to do math.",
+    "if you listen at night you can hear the corn whisper. it counts its kernels, it tells old jokes, and sometimes it hums a lullaby."
+};
+#define NPASSAGES ((int)(sizeof PASSAGES / sizeof *PASSAGES))
+
+static struct {
+    int on;            // 1: counting down, 2: fighting, 3: the result
+    const char *text;
+    int len, pos;      // your place in the text
+    double bpos;       // the boss's place
+    double cps, clock, phase_until;
+    int won;
+    long heap;
+} boss;
+
+static int boss_active(void) { return boss.on != 0; }
+
+static void boss_start(void) {
+    boss.on = 1;
+    boss.text = PASSAGES[rand() % NPASSAGES];
+    boss.len = (int)strlen(boss.text);
+    boss.pos = 0;
+    boss.bpos = 0;
+    boss.cps = cfg.boss_cps * pow(cfg.boss_growth, st.bosses);
+    boss.clock = 0;
+    boss.phase_until = 3;                 // 3, 2, 1...
+    boss.heap = st.heap;
+    clear_buf();
+}
+
+static void boss_end(int won) {
+    boss.on = 3;
+    boss.won = won;
+    boss.phase_until = boss.clock + 4;
+    st.bosses++;
+    if (won) {
+        st.boss_wins++;
+        double r = boss.heap * cfg.boss_reward;
+        st.clouds += r;
+        st.total += r;
+    } else st.clouds *= 1 - cfg.boss_loss;
+    st.heap = 0;
+}
+
+static void boss_tick(double dt) {
+    boss.clock += dt;
+    if (boss.on == 1 && boss.clock >= boss.phase_until) { boss.on = 2; boss.clock = 0; }
+    else if (boss.on == 2) {
+        boss.bpos += boss.cps * dt;
+        if (boss.bpos >= boss.len) boss_end(0);
+    } else if (boss.on == 3 && boss.clock >= boss.phase_until) boss.on = 0;
+}
+
+static void boss_key(int ch, double t) {
+    if (boss.on != 2) return;
+    if (ch < 32 || ch > 126) return;
+    if (tolower(ch) == boss.text[boss.pos]) {
+        if (++boss.pos >= boss.len) boss_end(1);
+    } else { st.typos++; typo_until = t + 0.2; }
+}
+
+static void boss_draw(double t) {
+    (void)t;
+    erase();
+    getmaxyx(stdscr, H, W);
+    static const char *const FACE[] = {
+        "      .-~~~~~~~-.      ",
+        "    .'  @     @  '.    ",
+        "   /   ~~~~~~~~~   \\   ",
+        "  |  THE HEAP WAKES  | ",
+        "   \\  ~~~~~~~~~~~  /   ",
+        "    '-.._______..-'    ",
+    };
+    attr_t red = COLOR_PAIR(C_DANGER) | A_BOLD;
+    for (int r = 0; r < 6; r++) put(1 + r, W / 2 - 12, FACE[r], red);
+    char s[160];
+    snprintf(s, sizeof s, "a heap of %ld lost words, typing %.1f letters a second", boss.heap, boss.cps);
+    put(8, W / 2 - (int)strlen(s) / 2, s, DIM);
+
+    // the text, wrapped: yours in green, the boss's place in red
+    int x0 = 4, wmax = W - 8, y = 10, x = x0;
+    for (int i = 0; i < boss.len; i++) {
+        if (boss.text[i] == ' ') {           // wrap at a space
+            int j = i + 1;
+            while (j < boss.len && boss.text[j] != ' ') j++;
+            if (x + (j - i) > x0 + wmax) { y++; x = x0; continue; }
+        }
+        char c[2] = {boss.text[i], 0};
+        attr_t a = i < boss.pos ? COLOR_PAIR(C_TYPED) | A_BOLD : A_BOLD;
+        if (i == boss.pos) a |= A_UNDERLINE;
+        if (i == (int)boss.bpos) a = red | A_REVERSE;
+        put(y, x++, c, a);
+    }
+
+    // two bars
+    int bw = W - 20, yb = y + 3;
+    double you = boss.pos / (double)boss.len, it = boss.bpos / boss.len;
+    put(yb, 4, "you ", COLOR_PAIR(C_TYPED) | A_BOLD);
+    put(yb + 1, 4, "heap", red);
+    for (int i = 0; i < bw; i++) {
+        putu(yb, 10 + i, i < you * bw ? "█" : "░", i < you * bw ? COLOR_PAIR(C_TYPED) | A_BOLD : DIM);
+        putu(yb + 1, 10 + i, i < it * bw ? "█" : "░", i < it * bw ? red : DIM);
+    }
+
+    const char *m = NULL;
+    if (boss.on == 1) { snprintf(s, sizeof s, "type faster than the heap!   %.0f", ceil(boss.phase_until - boss.clock)); m = s; }
+    else if (boss.on == 3 && boss.won) { snprintf(s, sizeof s, "you beat it! +%s" CLOUD, num(boss.heap * cfg.boss_reward)); m = s; }
+    else if (boss.on == 3) { snprintf(s, sizeof s, "the heap was faster: -%.0f%% of your clouds", cfg.boss_loss * 100); m = s; }
+    if (m) putu(yb + 3, W / 2 - (int)strlen(m) / 2, m, boss.on == 3 && !boss.won ? red : COLOR_PAIR(C_TYPED) | A_BOLD);
+    move(H - 1, 0);
+    refresh();
+}
 
 static void on_signal(int sig) { (void)sig; quit = 1; }
 
@@ -1321,22 +1470,25 @@ int main(int argc, char **argv) {
     }
     getmaxyx(stdscr, H, W);
 
-    double t = now();
+    double t = now(), real_prev = t;
+    gclock = t;
     for (int b = 0; b < nbush; b++) bush[b].next_spawn = t + 1 + b * cfg.spawn_min / nbush;   // not all at once
     cow.next_at = t + cfg.cow_first_delay;
     last_save = t;
-    double prev = t;
     while (!quit) {
         int ch;
-        t = now();
         while ((ch = getch()) != ERR) {
             if (ch == KEY_RESIZE) continue;
-            key(ch, t);
+            key(ch, gclock);
         }
-        t = now();
-        double dt = t - prev;
+        double rt = now(), dt = rt - real_prev;
+        real_prev = rt;
         if (dt > 0.5) dt = 0.5;
-        prev = t;
+        dt *= cfg.speed;                   // test runs play faster
+        if (boss_active()) { boss_tick(dt); draw(gclock); continue; }   // the farm waits
+        gclock += dt;
+        t = gclock;
+        if (st.heap >= (long)cfg.boss_at) { boss_start(); continue; }
         tick(t, dt);
         if (blen && !any_prefix(buf)) clear_buf();   // what you were typing is gone
         draw(t);
