@@ -160,18 +160,18 @@ with tempfile.TemporaryDirectory() as tmp:
     typ(fd, stream, "autumn"); pump(fd, stream, 0.1)
     check(clouds(screen) == 14 and "streak 16 +16%" in screen.display[0], "the 16th word: 12 + 16% = 14")
     typ(fd, stream, "q"); pump(fd, stream, 0.1)
-    check("streak 13 +8%" in screen.display[0] and "-3 (16 -> 13)" in text(screen), "a typo at 16 (goal 32): -3")
+    check("streak 15 +8%" in screen.display[0] and "-1 (16 -> 15)" in text(screen), "a typo at 16 (step 16): -1")
     typ(fd, stream, "caterpillar"); pump(fd, stream, 0.1)
-    check(clouds(screen) == 14 + 24, "caterpillar at +8%: 22 -> 24")
+    check(clouds(screen) == 14 + 26, "caterpillar, the 16th again, +16%: 22 -> 26")
     stop(pid, fd, stream)
     pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n", sav="streak 600\npile 3 0 hen\n")
     pump(fd, stream, 0.3)
     typ(fd, stream, "q"); pump(fd, stream, 0.1)
-    check("streak 498 +256%" in screen.display[0], "a typo at 600 (goal 1024): -102 -> 498")
+    check("streak 574 +512%" in screen.display[0], "a typo at 600 (step 512): -26 -> 574")
     typ(fd, stream, "q"); pump(fd, stream, 0.1)
-    check("streak 447" in screen.display[0], "at 498 the goal is 512: -51 -> 447")
+    check("streak 548" in screen.display[0], "again: -26 -> 548")
     typ(fd, stream, "hen"); pump(fd, stream, 0.1)
-    check(clouds(screen) == 21, "hen at +256%: 6 -> 21")
+    check(clouds(screen) == 37, "hen at +512%: 6 -> 37")
     stop(pid, fd, stream)
 
     # at 1024: 10 words give a shield that takes one typo
@@ -184,7 +184,7 @@ with tempfile.TemporaryDirectory() as tmp:
     typ(fd, stream, "q"); pump(fd, stream, 0.1)
     check("streak 1025" in screen.display[0] and "shield took it" in text(screen), "the shield takes the typo")
     typ(fd, stream, "q"); pump(fd, stream, 0.1)
-    check("streak 923" in screen.display[0], "no shield now: -102")
+    check("streak 974" in screen.display[0], "no shield now: 5% of 1024 = -51")
     stop(pid, fd, stream)
 
     # shop items start with ':', so "sundown" types fine
