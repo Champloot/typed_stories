@@ -50,7 +50,7 @@ static struct {
     double streak_first, streak_max, streak_loss;   // steps 2, 4, 8 ... 1024; a typo: -streak_loss words
     double shield_words;                            // at the top step: a shield every N words
 } cfg = {
-    .spawn_min = 5, .spawn_max = 15, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
+    .spawn_min = 5, .spawn_max = 10, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
     .cow_speed = 2, .cow_push = 20, .cow_back_speed = 40,
     .cow_first_delay = 25, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
