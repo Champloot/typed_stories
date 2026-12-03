@@ -37,7 +37,7 @@
 // ---------------------------------------------------------------- config
 
 static struct {
-    double spawn_every, word_base, word_per_letter, fly_secs;
+    double spawn_min, spawn_max, word_base, word_per_letter, fly_secs;
     double cow_speed, cow_push, cow_back_speed, cow_first_delay, cow_rest;
     double eat_secs, wilt_secs, shoo_value;
     double golem_cost, golem_growth;
@@ -48,7 +48,7 @@ static struct {
     double bush_cost, bush_growth;
     double autosave_secs;
 } cfg = {
-    .spawn_every = 10, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
+    .spawn_min = 5, .spawn_max = 15, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
     .cow_speed = 2, .cow_push = 20, .cow_back_speed = 40,
     .cow_first_delay = 25, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
@@ -62,8 +62,9 @@ static struct {
 };
 
 static void cfg_set(const char *key, double v) {
+    if (!strcmp(key, "spawn_every")) { cfg.spawn_min = cfg.spawn_max = v; return; }   // a fixed pause
     static const struct { const char *k; double *p; } keys[] = {
-        {"spawn_every", &cfg.spawn_every}, {"word_base", &cfg.word_base},
+        {"spawn_min", &cfg.spawn_min}, {"spawn_max", &cfg.spawn_max}, {"word_base", &cfg.word_base},
         {"word_per_letter", &cfg.word_per_letter},
         {"crow_cost", &cfg.crow_cost}, {"crow_growth", &cfg.crow_growth},
         {"crow_every_min", &cfg.crow_every_min}, {"crow_every_max", &cfg.crow_every_max}, {"crow_push", &cfg.crow_push}, {"crow_scare", &cfg.crow_scare},
@@ -476,6 +477,12 @@ static void new_shoo(void) {
 
 static void crow_tick(double t);
 
+// a random pause before a bush's next word; the sun makes it shorter
+static double spawn_pause(void) {
+    double p = cfg.spawn_min + (cfg.spawn_max - cfg.spawn_min) * (rand() / (double)RAND_MAX);
+    return p / (sun ? cfg.sun_mult : 1);
+}
+
 static void tick(double t, double dt) {
     crow_tick(t);
     // flying words land
@@ -487,7 +494,7 @@ static void tick(double t, double dt) {
         if (!alive(b, t) || (cow.eating && cow.eats == b)) { bush[b].next_spawn = t + 1; continue; }
         if (t >= bush[b].next_spawn) {
             spawn_word(t, b);
-            bush[b].next_spawn = t + cfg.spawn_every / (sun ? cfg.sun_mult : 1);
+            bush[b].next_spawn = t + spawn_pause();
         }
     }
 
@@ -1129,7 +1136,7 @@ int main(int argc, char **argv) {
     getmaxyx(stdscr, H, W);
 
     double t = now();
-    for (int b = 0; b < nbush; b++) bush[b].next_spawn = t + 1 + b * cfg.spawn_every / nbush;   // not all at once
+    for (int b = 0; b < nbush; b++) bush[b].next_spawn = t + 1 + b * cfg.spawn_min / nbush;   // not all at once
     cow.next_at = t + cfg.cow_first_delay;
     last_save = t;
     double prev = t;
