@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
     stop(pid, fd, stream)
 
     # with 2 bushes the cow eats the left one first, walks on and eats the right one
-    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 30\ncow_per_bush = 0\neat_secs = 1\n",
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 15\neat_secs = 1\n",
                                     sav="bushes 2\n")
     pump(fd, stream, 4.0)
     check(stat(screen, "cow ate") == 1, "the cow ate the left bush first")

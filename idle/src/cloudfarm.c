@@ -38,7 +38,7 @@
 
 static struct {
     double spawn_every, word_base, word_per_letter, fly_secs;
-    double cow_speed, cow_per_bush, cow_push, cow_back_speed, cow_first_delay, cow_rest;
+    double cow_speed, cow_push, cow_back_speed, cow_first_delay, cow_rest;
     double eat_secs, wilt_secs, shoo_value;
     double golem_cost, golem_growth;
     double golem_secs[4];        // seconds per letter at level 0..3
@@ -49,7 +49,7 @@ static struct {
     double autosave_secs;
 } cfg = {
     .spawn_every = 10, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
-    .cow_speed = 0.8, .cow_per_bush = 0.5, .cow_push = 20, .cow_back_speed = 40,
+    .cow_speed = 1.6, .cow_push = 20, .cow_back_speed = 40,
     .cow_first_delay = 25, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
     .golem_cost = 500, .golem_growth = 1.15,
@@ -70,7 +70,7 @@ static void cfg_set(const char *key, double v) {
         {"bush_cost", &cfg.bush_cost}, {"bush_growth", &cfg.bush_growth},
         {"crow_back_min", &cfg.crow_back_min}, {"crow_back_max", &cfg.crow_back_max},
         {"fly_secs", &cfg.fly_secs}, {"cow_speed", &cfg.cow_speed},
-        {"cow_per_bush", &cfg.cow_per_bush}, {"cow_push", &cfg.cow_push},
+ {"cow_push", &cfg.cow_push},
         {"cow_back_speed", &cfg.cow_back_speed}, {"cow_first_delay", &cfg.cow_first_delay},
         {"cow_rest", &cfg.cow_rest}, {"eat_secs", &cfg.eat_secs},
         {"wilt_secs", &cfg.wilt_secs}, {"shoo_value", &cfg.shoo_value},
@@ -462,11 +462,11 @@ static void land(int i, double t) {
     snprintf(b->text, sizeof b->text, "%s", f.text);
 }
 
-// the more bushes are up, the faster the cow: with 4 of 5 eaten it walks
-// as if there were just one
+// the base speed times the number of bushes that are up: with 3 bushes up
+// it walks 3 times as fast, with 4 of 5 eaten as if there were just one
 static double cow_speed(double t) {
     int n = alive_count(t);
-    return cfg.cow_speed * (1 + cfg.cow_per_bush * (n > 1 ? n - 1 : 0));
+    return cfg.cow_speed * (n > 1 ? n : 1);
 }
 
 static void new_shoo(void) {
