@@ -58,7 +58,7 @@ static struct {
     .cow_speed = 2, .cow_push = 20, .cow_back_speed = 40,
     .cow_first_delay = 10, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
-    .golem_cost = 125, .golem_growth = 1.15, .golem_pause = 2,
+    .golem_cost = 125, .golem_growth = 1.15, .golem_pause = 0,
     .golem_secs = {2, 1, 0.5, 0.25}, .upgrade_cost = {0, 300, 600, 900},
     .sun_cost = 10000, .sun_mult = 2,
     .crow_cost = 40, .crow_growth = 2, .crow_every_min = 10, .crow_every_max = 10, .crow_stop = 2, .crow_scare = 0.125,
