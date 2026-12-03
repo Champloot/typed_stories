@@ -217,6 +217,18 @@ with tempfile.TemporaryDirectory() as tmp:
     sav = open(os.path.join(tmp, "s.sav")).read()
     check("pile 2 1 rain" in sav and "pile 3 1" in sav and "held 2 milk 0" in sav, "saved: golems on 2 and 3, milk in hands")
 
+    # you started the top word: the golem waits; your streak pays for its words too
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\ngolem_secs = 0.1\n",
+                                    sav="streak 10\npile 1 1 rain milk\nheld 1 caterpillar 0\n")
+    pump(fd, stream, 0.1)
+    typ(fd, stream, "mi"); pump(fd, stream, 1.8)      # caterpillar (11 letters, 1.1 s) is done by now
+    check("> mi" in screen.display[-1] and "◖-‿-◗" in text(screen) and stat(screen, "words") == 1,
+          "you type 'mi': the golem finished its word and waits")
+    typ(fd, stream, "\x7f\x7f"); pump(fd, stream, 1.5)
+    check(stat(screen, "words") == 3 and clouds(screen) == 48, "erased: the golem typed milk and rain; +25% each (28 + 10 + 10)")
+    check("streak 10" in screen.display[0], "golems don't grow the streak")
+    stop(pid, fd, stream)
+
     # a locale with a decimal comma must not break "0.9" in the ini
     has_ru = subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.lower().replace("-", "").find("ru_ru.utf8") >= 0 \
              or os.path.exists(os.path.join(os.environ.get("LOCPATH", "/nonexistent"), "ru_RU.UTF-8"))

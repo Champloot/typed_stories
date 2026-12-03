@@ -409,14 +409,14 @@ static double streak_bonus(long n) { int l = streak_level(n); return l ? cfg.str
 static void earn(const char *w, int x, int y, int by_golem, double t) {
     char s[32];
     double v = word_value(w);
-    if (!by_golem) {                     // your word: the streak grows and pays
+    if (!by_golem) {                     // your word: the streak grows
         st.streak++;
         if (st.streak > st.best_streak) st.best_streak = st.streak;
         int l = streak_level(st.streak);
         if (l && st.streak == (long)cfg.streak_at[l - 1])
             say(t, "%ld words without a typo: words give +%.0f%% now", st.streak, cfg.streak_bonus[l - 1] * 100);
-        v = round(v * (1 + streak_bonus(st.streak)));
     }
+    v = round(v * (1 + streak_bonus(st.streak)));   // your streak pays for golems' words too
     snprintf(s, sizeof s, "+%s" CLOUD, num(v));
     pop(s, x, y, by_golem, t);
     st.clouds += v;
@@ -525,6 +525,8 @@ static void tick(double t, double dt) {
         if (!pl->golem) continue;
         if (!pl->held[0]) {
             if (!pl->n) { pl->prog = 0; continue; }
+            // you are typing the top word: the golem waits until you finish or erase it
+            if (blen && !strncmp(pl->b[pl->n - 1].text, buf, (size_t)blen)) { pl->prog = 0; continue; }
             snprintf(pl->held, WORD_LEN, "%s", pl->b[--pl->n].text);
             pl->held_n = 0;
             pl->prog = 0;
