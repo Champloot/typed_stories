@@ -1,5 +1,4 @@
-// Words the corn shoots. Lower case, letters only, 3..12 letters. None of
-// them may equal a shop item or a cow phrase (the game checks this at start).
+// Words the corn shoots. Lower case, letters only, 3..12 letters.
 // A word gives more clouds the longer it is (see cloudfarm.ini).
 static const char *const WORDS[] = {
     "rain", "mist", "dew", "fog", "puff", "fluff", "drizzle", "breeze", "gust", "sky", "blue",
@@ -55,16 +54,3 @@ static const char *const WORDS[] = {
     "oink", "baa", "cluck", "quack", "neigh",
 };
 #define NWORDS ((int)(sizeof WORDS / sizeof *WORDS))
-
-// What you type to send the cow back. One at a time, picked at random.
-static const char *const SHOOS[] = {
-    "shoo", "scram", "go home", "bad cow", "not today", "back off", "moo off", "nope",
-    "turn around", "go away", "stop right there", "no corn for you", "get lost", "begone",
-    "off you go", "not my corn", "go graze", "back to the barn", "walk away", "move along",
-    "nothing to see here", "eat some grass", "find another field", "shoo shoo", "go to bed",
-    "skedaddle", "vamoose", "hit the road", "you shall not pass", "mind your manners",
-    "the corn is cursed", "go milk yourself", "naughty cow", "back up", "no snacks",
-    "this corn is mine", "try the neighbours", "go chew your cud", "away with you",
-    "keep walking",
-};
-#define NSHOOS ((int)(sizeof SHOOS / sizeof *SHOOS))

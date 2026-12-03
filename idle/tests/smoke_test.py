@@ -5,7 +5,7 @@ import pyte
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(HERE, "..", "cloudfarm")
 COLS, ROWS = 100, 30
-SHOOS = re.findall(r'"([^"]+)"', open(os.path.join(HERE, "..", "src", "words.h")).read().split("SHOOS[]")[1])
+SHOOS = []   # the cow asks sums now, not phrases
 
 def start(tmp, ini, sav=None, lang="C.UTF-8"):
     ini_path = os.path.join(tmp, "test.ini")

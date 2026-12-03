@@ -3,7 +3,7 @@
 // Corn bushes shoot words up (one on the right at first, up to 5 bought); they fall into 4 piles (the smallest pile
 // first) and stack. A pile is a stack: only its top word can be typed.
 // Each word gives clouds (☁). A cow walks from the left towards the corn;
-// type the phrase in its bubble to send it back. If it gets there, it eats
+// solve the sum in its bubble (type the answer) to send it back to the start. If it gets there, it eats
 // the corn and no words come for a while.
 // Shop items start with a colon, so they never clash with words.
 // Type ":golem" to buy a golem, then a pile number to put it there (one golem
@@ -44,7 +44,7 @@ static struct {
     double golem_secs[4];        // seconds per letter at level 0..3
     double upgrade_cost[4];      // [1..3]: price of level 1..3
     double sun_cost, sun_mult;
-    double crow_cost, crow_growth, crow_every_min, crow_every_max, crow_push, crow_scare, crow_back_min, crow_back_max;
+    double crow_cost, crow_growth, crow_every_min, crow_every_max, crow_stop, crow_scare, crow_back_min, crow_back_max;
     double bush_cost, bush_growth;
     double pile_cost, pile_growth, pile_cap;
     double autosave_secs;
@@ -59,14 +59,14 @@ static struct {
     .cow_first_delay = 10, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
     .golem_cost = 125, .golem_growth = 1.15, .golem_pause = 2,
-    .golem_secs = {10, 7, 6, 5}, .upgrade_cost = {0, 1000, 1500, 5000},
+    .golem_secs = {2, 1, 0.5, 0.25}, .upgrade_cost = {0, 1000, 1500, 5000},
     .sun_cost = 10000, .sun_mult = 2,
-    .crow_cost = 40, .crow_growth = 2, .crow_every_min = 10, .crow_every_max = 20, .crow_push = 20, .crow_scare = 0.125,
+    .crow_cost = 40, .crow_growth = 2, .crow_every_min = 10, .crow_every_max = 10, .crow_stop = 2, .crow_scare = 0.125,
     .crow_back_min = 60, .crow_back_max = 120,
     .bush_cost = 35, .bush_growth = 10,
     .pile_cost = 60, .pile_growth = 10, .pile_cap = 8,
     .autosave_secs = 30,
-    .streak_first = 2, .streak_max = 1024, .streak_loss = 1, .shield_words = 10, .streak_on = 0, .cow_enter = 10,
+    .streak_first = 2, .streak_max = 1024, .streak_loss = 0, .shield_words = 10, .streak_on = 1, .cow_enter = 10,
     .early_words = 30, .early_min = 5, .early_max = 8,
 };
 
@@ -76,7 +76,7 @@ static void cfg_set(const char *key, double v) {
         {"spawn_min", &cfg.spawn_min}, {"spawn_max", &cfg.spawn_max}, {"word_base", &cfg.word_base},
         {"word_per_letter", &cfg.word_per_letter},
         {"crow_cost", &cfg.crow_cost}, {"crow_growth", &cfg.crow_growth},
-        {"crow_every_min", &cfg.crow_every_min}, {"crow_every_max", &cfg.crow_every_max}, {"crow_push", &cfg.crow_push}, {"crow_scare", &cfg.crow_scare},
+        {"crow_every_min", &cfg.crow_every_min}, {"crow_every_max", &cfg.crow_every_max}, {"crow_stop", &cfg.crow_stop}, {"crow_scare", &cfg.crow_scare},
         {"bush_cost", &cfg.bush_cost}, {"bush_growth", &cfg.bush_growth},
         {"pile_cost", &cfg.pile_cost}, {"pile_growth", &cfg.pile_growth}, {"pile_cap", &cfg.pile_cap},
         {"crow_back_min", &cfg.crow_back_min}, {"crow_back_max", &cfg.crow_back_max},
@@ -186,7 +186,9 @@ static struct {
     double next_at;     // when it comes out (when !on)
     double eat_until;
     int eats;           // the bush being eaten
-    int shoo;           // index in SHOOS
+    double stop_until;  // a crow cawed: it stands still till then
+    char sum[40];       // the sum in its bubble: "(3 + 4) * 2"
+    char answer[12];    // "14"
 } cow;
 
 // Corn bushes: [0] on the right, from the start; each bought one stands
@@ -210,7 +212,8 @@ static double last_save;
 static char buf[WORD_LEN];
 static int blen;
 static int placing;       // a golem was bought and waits for a pile number
-static int move_from;     // 1..4: the first digit of a move
+static int moving;        // ":move" typed: two pile numbers follow
+static int move_from;     // 1..4: the first of them
 static double typo_until;
 static char msg[160];
 static double msg_until;
@@ -409,7 +412,6 @@ static int corn_x(int b) {
     return right - (int)lround((right - mid) * b / (double)(MAXBUSH - 1));
 }
 static int alive(int b, double t) { return b < nbush && t >= bush[b].wilt_until; }
-static int alive_count(double t) { int n = 0; for (int b = 0; b < nbush; b++) n += alive(b, t); return n; }
 static int pile_y(int i) { return shelf() - 1 - i; }      // row of the i-th word from the bottom
 
 // ---------------------------------------------------------------- game
@@ -445,13 +447,14 @@ static double streak_bonus(long n) { return streak_step(n) / 100.0; }
 static void earn(const char *w, int x, int y, int by_golem, double t) {
     char s[32];
     double v = word_value(w);
-    if (!by_golem && cfg.streak_on) {    // your word: the streak grows
+    (void)by_golem;
+    if (cfg.streak_on) {                 // every word harvested: corn experience grows
         st.streak++;
         if (st.streak > st.best_streak) st.best_streak = st.streak;
         if (st.streak == streak_step(st.streak))
-            say(t, "a streak of %ld: words give +%ld%% now", st.streak, st.streak);
+            say(t, "corn experience %ld: words give +%ld%% now", st.streak, st.streak);
         // at the top step every few words earn a shield against one typo (one at a time)
-        if (st.streak >= (long)cfg.streak_max && !st.shield && ++st.shield_prog >= (long)cfg.shield_words) {
+        if (cfg.streak_loss > 0 && st.streak >= (long)cfg.streak_max && !st.shield && ++st.shield_prog >= (long)cfg.shield_words) {
             st.shield = 1;
             st.shield_prog = 0;
             say(t, "a shield! it takes your next typo");
@@ -537,13 +540,31 @@ static void land(int i, double t) {
 // the base speed times the number of bushes that are up: with 3 bushes up
 // it walks 3 times as fast, with 4 of 5 eaten as if there were just one
 static double cow_speed(double t) {
-    int n = alive_count(t);
-    return cfg.cow_speed * (n > 1 ? n : 1);
+    (void)t;
+    return cfg.cow_speed;           // it doesn't speed up
 }
 
-static void new_shoo(void) {
-    int old = cow.shoo;
-    do cow.shoo = rand() % NSHOOS; while (NSHOOS > 1 && cow.shoo == old);
+static int rnd(int lo, int hi) { return lo + rand() % (hi - lo + 1); }
+
+// a new sum for the cow's bubble: + - * /, brackets, small numbers, the
+// answer a whole number from 0 up
+static void new_sum(void) {
+    char old[12];
+    snprintf(old, sizeof old, "%s", cow.answer);
+    do {
+        int a, b, c, r;
+        switch (rand() % 8) {
+        case 0: a = rnd(2, 30); b = rnd(2, 30); r = a + b; snprintf(cow.sum, sizeof cow.sum, "%d + %d", a, b); break;
+        case 1: a = rnd(5, 40); b = rnd(1, a); r = a - b; snprintf(cow.sum, sizeof cow.sum, "%d - %d", a, b); break;
+        case 2: a = rnd(2, 9); b = rnd(2, 9); r = a * b; snprintf(cow.sum, sizeof cow.sum, "%d * %d", a, b); break;
+        case 3: b = rnd(2, 9); r = rnd(2, 9); a = b * r; snprintf(cow.sum, sizeof cow.sum, "%d / %d", a, b); break;
+        case 4: a = rnd(1, 9); b = rnd(1, 9); c = rnd(2, 5); r = (a + b) * c; snprintf(cow.sum, sizeof cow.sum, "(%d + %d) * %d", a, b, c); break;
+        case 5: a = rnd(4, 12); b = rnd(1, a - 1); c = rnd(2, 5); r = (a - b) * c; snprintf(cow.sum, sizeof cow.sum, "(%d - %d) * %d", a, b, c); break;
+        case 6: a = rnd(2, 9); b = rnd(2, 9); c = rnd(1, a * b); r = a * b - c; snprintf(cow.sum, sizeof cow.sum, "%d * %d - %d", a, b, c); break;
+        default: b = rnd(2, 5); c = rnd(2, 6); a = b * c; r = rnd(1, 9); snprintf(cow.sum, sizeof cow.sum, "%d / %d + %d", a, b, r); r += c; break;
+        }
+        snprintf(cow.answer, sizeof cow.answer, "%d", r);
+    } while (!strcmp(cow.answer, old));
 }
 
 static void crow_tick(double t);
@@ -601,7 +622,8 @@ static void tick(double t, double dt) {
     if (!cow.on) {
         if (t >= cow.next_at && alive(0, t)) {
             cow.on = 1; cow.eating = 0; cow.x = -COW_W; cow.back = 0;   // just behind the left edge
-            new_shoo();
+            cow.stop_until = 0;
+            new_sum();
         }
     } else if (cow.eating) {
         if (t >= cow.eat_until) {
@@ -625,6 +647,7 @@ static void tick(double t, double dt) {
         double before = cow.x + COW_W;   // the nose
         double v = cow_speed(t);
         if (cow.x < 0 && v < cfg.cow_enter) v = cfg.cow_enter;   // walks in quickly, then its own pace
+        if (t < cow.stop_until) v = 0;    // a crow cawed: it stands still for a moment
         cow.x += v * dt;
         for (int b = nbush - 1; b >= 0; b--)   // a living bush the nose just reached: eat it
             if (alive(b, t) && before <= corn_x(b) && cow.x + COW_W >= corn_x(b)) {
@@ -661,7 +684,7 @@ static void crow_tick(double t) {
             continue;
         }
         if (cow.on && !cow.eating && nose > 0 && t >= k->next_caw) {   // the cow is on screen: CAW
-            cow.back += cfg.crow_push;
+            cow.stop_until = t + cfg.crow_stop;                        // it stops for 2 s
             k->cawed_at = t;
             k->next_caw = t + cfg.crow_every_min + (cfg.crow_every_max - cfg.crow_every_min) * (rand() / (double)RAND_MAX);
         }
@@ -691,13 +714,13 @@ static double cheapest_upgrade(void) {
 
 // What can be typed now: the top word of each pile (and a word you had
 // started before another landed on it), the cow's phrase, the shop.
-enum { T_WORD, T_SHOO, T_GOLEM, T_UPGRADE, T_SUN, T_CROW, T_BUSH, T_PILE };
+enum { T_WORD, T_SHOO, T_GOLEM, T_UPGRADE, T_SUN, T_CROW, T_BUSH, T_PILE, T_MOVE };
 typedef int (*TargetFn)(const char *s, int kind, int idx, void *ctx);
 
 // The shop opens in order: a bush, then a crow, a golem, a place, the sun.
 // Each one shows up once you have bought the one before it.
-static int show_crow(void)  { return nbush > 1 || ncrows() > 0; }
-static int show_golem(void) { return ncrows() > 0 || ngolems > 0; }
+static int show_crow(void)  { return (nbush > 1 || ncrows() > 0) && ncrows() == 0; }   // one crow
+static int show_golem(void) { return ncrows() > 0 || ngolems > 0 || nbush > 2; }
 static int show_pile(void)  { return ngolems > 0 || npiles > 1; }
 static int show_sun(void)   { return npiles > 1 || sun; }
 
@@ -707,7 +730,8 @@ static int each_target(TargetFn f, void *ctx) {
         if (pl->n && f(pl->b[pl->n - 1].text, T_WORD, p * PMAX + pl->n - 1, ctx)) return 1;
         if (pl->lock && pl->lock < pl->n && f(pl->b[pl->lock - 1].text, T_WORD, p * PMAX + pl->lock - 1, ctx)) return 1;
     }
-    if (cow.on && !cow.eating && f(SHOOS[cow.shoo], T_SHOO, 0, ctx)) return 1;
+    if (cow.on && !cow.eating && f(cow.answer, T_SHOO, 0, ctx)) return 1;
+    if (ngolems && npiles > 1 && f(":move", T_MOVE, 0, ctx)) return 1;
     if (show_golem() && ngolems < npiles && f(":golem", T_GOLEM, 0, ctx)) return 1;
     if (show_pile() && npiles < NPILES && f(":pile", T_PILE, 0, ctx)) return 1;
     if (cheapest_upgrade() > 0 && f(":upgrade", T_UPGRADE, 0, ctx)) return 1;
@@ -807,11 +831,16 @@ static void complete(double t) {
             say(t, "a new place for words (%d of %d)", npiles, NPILES);
         } else say(t, "a place costs %s" CLOUD ", you have %s", num(c), num(st.clouds));
     } else if (h.kind == T_SHOO) {
-        cow.back += cfg.cow_push;
+        cow.back = cow.x + COW_W / 2;   // the right answer: all the way back to the start
         st.shoos++;
         st.clouds += cfg.shoo_value;
         st.total += cfg.shoo_value;
-        new_shoo();
+        new_sum();
+    } else if (h.kind == T_MOVE) {
+        moving = 1;
+        move_from = 0;
+        say(t, "move which golem? press its pile number, then where to");
+        msg_until = t + 1e9;
     } else if (h.kind == T_UPGRADE) {
         int only = -1, n = 0;
         for (int p = 0; p < NPILES; p++) if (upgrade_price(p) > 0) { only = p; n++; }
@@ -875,7 +904,7 @@ static void complete(double t) {
 static void typo(double t) {
     st.typos++;
     typo_until = t + 0.2;
-    if (!cfg.streak_on) return;          // the streak is off: a typo just doesn't go in
+    if (!cfg.streak_on || cfg.streak_loss <= 0) return;   // typos cost nothing: the letter just doesn't go in
     if (st.shield) {                     // the shield takes it, the streak stays
         st.shield = 0;
         say(t, "a typo: the shield took it");
@@ -893,6 +922,7 @@ static void key(int ch, double t) {
     if (ch == 27) {                    // esc: clear; a golem waiting goes to the biggest pile
         clear_buf();
         move_from = 0;
+        if (moving) { moving = 0; msg_until = 0; }
         if (upgrading) { upgrading = 0; msg_until = 0; }
         if (crowing) put_crow(free_bush(), t);
         if (placing) put_golem(biggest_free_pile(), t);
@@ -902,7 +932,8 @@ static void key(int ch, double t) {
     if (ch == 23 || ch == 21) { clear_buf(); return; }   // ctrl+w, ctrl+u
     if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) { if (blen) complete(t); return; }   // "pea", not "peach"
     if (blen == 0 && crowing && ch >= '1' && ch <= '0' + MAXBUSH) { put_crow(ch - '1', t); return; }
-    if (blen == 0 && ch >= '1' && ch <= '0' + npiles) {   // pile numbers: golems
+    // pile numbers, only when something asked for one (digits are also answers)
+    if (blen == 0 && (placing || upgrading || moving) && ch >= '1' && ch <= '0' + npiles) {
         int p = ch - '1';
         if (placing) put_golem(p, t);
         else if (upgrading) upgrade_golem(p, t);
@@ -912,6 +943,7 @@ static void key(int ch, double t) {
         } else {
             int from = move_from - 1;
             move_from = 0;
+            moving = 0;
             if (from == p) msg_until = 0;
             else if (piles[p].golem) { typo(t); say(t, "pile %d has a golem already", p + 1); }
             else {                       // the golem walks over with the word in its hands
@@ -994,7 +1026,7 @@ static void bubble(int y, int x, const char *text, attr_t a) {
     putu(y, x, "╭", a); hline_u(y, x + 1, w - 2, "─", a); putu(y, x + w - 1, "╮", a);
     putu(y + 1, x, "│", a); putu(y + 1, x + w - 1, "│", a);
     put(y + 1, x + 1, " ", a); put(y + 1, x + w - 2, " ", a);
-    word_at(y + 1, x + 2, text, 0, a | A_BOLD);
+    put(y + 1, x + 2, text, a | A_BOLD);
     putu(y + 2, x, "╰", a); hline_u(y + 2, x + 1, w - 2, "─", a); putu(y + 2, x + w - 1, "╯", a);
     putu(y + 2, x + w - 3, "┬", a);
 }
@@ -1035,11 +1067,12 @@ static void draw(double t) {
     if (cfg.streak_on) {
         long step = streak_step(st.streak), goal = streak_goal(st.streak);
         int x = 3 + (int)strlen(num(st.clouds)) + 4;
-        snprintf(s, sizeof s, "streak %ld", st.streak);
+        snprintf(s, sizeof s, "corn xp %ld", st.streak);
         put(0, x, s, step ? COLOR_PAIR(C_TYPED) | A_BOLD : DIM);
         x += (int)strlen(s) + 1;
         if (step) { snprintf(s, sizeof s, "+%ld%%", step); put(0, x, s, COLOR_PAIR(C_TYPED) | A_BOLD | A_REVERSE); x += (int)strlen(s) + 2; }
         if (goal > step) { snprintf(s, sizeof s, "(+%ld%% at %ld)", goal, goal); put(0, x, s, DIM); }
+        else if (cfg.streak_loss <= 0) ;   // no typo cost: no shield either
         else if (st.shield) putu(0, x, "◈ shield", COLOR_PAIR(C_CLOUD) | A_BOLD);
         else { snprintf(s, sizeof s, "(shield in %ld)", (long)cfg.shield_words - st.shield_prog); put(0, x, s, DIM); }
     }
@@ -1057,6 +1090,7 @@ static void draw(double t) {
         snprintf(s, sizeof s, "%d", p + 1);
         int lx = c - pw / 2;
         attr_t lab = (placing && !pl->golem) || (move_from && !pl->golem) || move_from == p + 1
+                   || (moving && !move_from && pl->golem)
                    || (upgrading && upgrade_price(p) > 0)
                    ? COLOR_PAIR(C_TYPED) | A_BOLD | A_REVERSE : DIM;
         put(sh + 1, lx, s, lab);
@@ -1176,7 +1210,10 @@ static void draw(double t) {
             if (!cow.eating && r == COW_H - 1 && ((int)(cow.x * 2) & 1) && cow.back <= 0) line = COW_LEGS2;
             sprite(y + r, x, line, a);
         }
-        const char *say_s = cow.eating ? "munch munch" : SHOOS[cow.shoo];
+        char sum_s[64];                   // "(3 + 4) * 2 = ?", with your digits instead of ?
+        int mine = blen && !strncmp(cow.answer, buf, (size_t)blen);
+        snprintf(sum_s, sizeof sum_s, "%s = %s", cow.sum, mine ? buf : "?");
+        const char *say_s = cow.eating ? "munch munch" : sum_s;
         bubble(y - 3, x + COW_W - (int)strlen(say_s) - 2, say_s, a);
     }
 
@@ -1196,7 +1233,7 @@ static void draw(double t) {
     if (cheapest_upgrade() > 0) x = shop_item(row, x, ":upgrade", cheapest_upgrade(), 0);
     if (show_pile() && npiles < NPILES) x = shop_item(row, x, ":pile", pile_price(), npiles);
     if (show_sun() && !sun) x = shop_item(row, x, ":sun", cfg.sun_cost, 0);
-    if (ngolems && x + 40 < W) put(row, x, "13 = move a golem from pile 1 to 3", DIM);
+    if (ngolems && npiles > 1) word_at(row, x, ":move", 0, DIM);
 
     // the input line
     int iy = H - 1;
@@ -1212,7 +1249,7 @@ static void draw(double t) {
                                      : "esc clears  ·  ctrl+c saves and quits";
     int hx = W - (int)strlen(hint) - 1;
     if (hx < 3 + blen + 3) hx = 3 + blen + 3;
-    putu(iy, hx, hint, placing || move_from || upgrading || crowing ? COLOR_PAIR(C_GOLEM) | A_BOLD : DIM);
+    putu(iy, hx, hint, placing || moving || upgrading || crowing ? COLOR_PAIR(C_GOLEM) | A_BOLD : DIM);
     move(iy, 3 + blen);
     refresh();
 }
@@ -1230,8 +1267,6 @@ int main(int argc, char **argv) {
             fprintf(stderr, "word '%s' must start with a letter\n", WORDS[i]);
             return 1;
         }
-        for (int j = 0; j < NSHOOS; j++)
-            if (!strcmp(WORDS[i], SHOOS[j])) { fprintf(stderr, "word '%s' is also a shoo\n", WORDS[i]); return 1; }
     }
     const char *seed = getenv("CLOUDFARM_SEED");
     srand(seed ? (unsigned)atoi(seed) : (unsigned)time(NULL) ^ (unsigned)getpid());
