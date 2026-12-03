@@ -10,7 +10,9 @@ SHOOS = re.findall(r'"([^"]+)"', open(os.path.join(HERE, "..", "src", "words.h")
 def start(tmp, ini, sav=None, lang="C.UTF-8"):
     ini_path = os.path.join(tmp, "test.ini")
     open(ini_path, "w").write(ini)
-    if sav is not None: open(os.path.join(tmp, "s.sav"), "w").write(sav)
+    if sav is None: sav = "piles 4\n"        # the tests were written for 4 places
+    elif "piles" not in sav: sav = "piles 4\n" + sav
+    open(os.path.join(tmp, "s.sav"), "w").write(sav)
     env = dict(os.environ, TERM="xterm-color", LANG=lang, LC_ALL=lang,
                CLOUDFARM_INI=ini_path, CLOUDFARM_SAVE=os.path.join(tmp, "s.sav"), CLOUDFARM_SEED="7")
     pid, fd = pty.fork()
