@@ -51,7 +51,7 @@ static struct {
     double streak_first, streak_max, streak_loss;   // steps 2, 4, 8 ... 1024; a typo: -streak_loss words
     double shield_words;                            // at the top step: a shield every N words
     double streak_on;                               // 0: no streak, typos cost nothing (for now)
-    double cow_start;                               // where the cow appears: share of the width
+    double cow_enter;                               // columns/s while the cow walks in from the edge
     double early_words, early_min, early_max;       // the first N words are this long
 } cfg = {
     .spawn_min = 2, .spawn_max = 7, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
@@ -66,7 +66,7 @@ static struct {
     .bush_cost = 35, .bush_growth = 10,
     .pile_cost = 60, .pile_growth = 10, .pile_cap = 8,
     .autosave_secs = 30,
-    .streak_first = 2, .streak_max = 1024, .streak_loss = 1, .shield_words = 10, .streak_on = 0, .cow_start = 0.1,
+    .streak_first = 2, .streak_max = 1024, .streak_loss = 1, .shield_words = 10, .streak_on = 0, .cow_enter = 10,
     .early_words = 30, .early_min = 5, .early_max = 8,
 };
 
@@ -89,7 +89,7 @@ static void cfg_set(const char *key, double v) {
         {"autosave_secs", &cfg.autosave_secs}, {"golem_pause", &cfg.golem_pause},
         {"streak_first", &cfg.streak_first}, {"streak_max", &cfg.streak_max},
         {"streak_loss", &cfg.streak_loss}, {"shield_words", &cfg.shield_words},
-        {"streak_on", &cfg.streak_on}, {"cow_start", &cfg.cow_start},
+        {"streak_on", &cfg.streak_on}, {"cow_enter", &cfg.cow_enter},
         {"early_words", &cfg.early_words}, {"early_min", &cfg.early_min}, {"early_max", &cfg.early_max},
         {"golem_secs", &cfg.golem_secs[0]}, {"golem_secs_1", &cfg.golem_secs[1]},
         {"golem_secs_2", &cfg.golem_secs[2]}, {"golem_secs_3", &cfg.golem_secs[3]},
@@ -536,8 +536,6 @@ static void land(int i, double t) {
 
 // the base speed times the number of bushes that are up: with 3 bushes up
 // it walks 3 times as fast, with 4 of 5 eaten as if there were just one
-static double cow_home(void) { return W * cfg.cow_start; }
-
 static double cow_speed(double t) {
     int n = alive_count(t);
     return cfg.cow_speed * (n > 1 ? n : 1);
@@ -602,7 +600,7 @@ static void tick(double t, double dt) {
     // the cow
     if (!cow.on) {
         if (t >= cow.next_at && alive(0, t)) {
-            cow.on = 1; cow.eating = 0; cow.x = cow_home(); cow.back = 0;   // on screen right away
+            cow.on = 1; cow.eating = 0; cow.x = -COW_W; cow.back = 0;   // just behind the left edge
             new_shoo();
         }
     } else if (cow.eating) {
@@ -622,10 +620,12 @@ static void tick(double t, double dt) {
         if (m > cow.back) m = cow.back;
         cow.x -= m;
         cow.back -= m;
-        if (cow.x < 0) { cow.x = 0; cow.back = 0; }   // pushed back to the left edge at most
+        if (cow.x < -COW_W / 2) { cow.x = -COW_W / 2; cow.back = 0; }   // half behind the edge at most
     } else {
         double before = cow.x + COW_W;   // the nose
-        cow.x += cow_speed(t) * dt;
+        double v = cow_speed(t);
+        if (cow.x < 0 && v < cfg.cow_enter) v = cfg.cow_enter;   // walks in quickly, then its own pace
+        cow.x += v * dt;
         for (int b = nbush - 1; b >= 0; b--)   // a living bush the nose just reached: eat it
             if (alive(b, t) && before <= corn_x(b) && cow.x + COW_W >= corn_x(b)) {
                 cow.x = corn_x(b) - COW_W;
