@@ -54,7 +54,7 @@ static struct {
     double cow_enter;                               // columns/s while the cow walks in from the edge
     double early_words, early_min, early_max;       // the first N words are this long
 } cfg = {
-    .spawn_min = 2, .spawn_max = 7, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
+    .spawn_min = 2, .spawn_max = 5, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
     .cow_speed = 2, .cow_push = 20, .cow_back_speed = 40,
     .cow_first_delay = 10, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
