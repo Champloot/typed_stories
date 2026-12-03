@@ -60,7 +60,7 @@ static struct {
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
     .golem_cost = 125, .golem_growth = 1.15, .golem_pause = 0,
     .golem_secs = {2, 1, 0.5, 0.25}, .upgrade_cost = {0, 300, 600, 900},
-    .sun_cost = 10000, .sun_mult = 2,
+    .sun_cost = 3500, .sun_mult = 2,   // suns: 3500, 7000, 10500 ...; each +100% words
     .crow_cost = 40, .crow_growth = 2, .crow_every_min = 10, .crow_every_max = 10, .crow_stop = 2, .crow_scare = 0.125,
     .crow_back_min = 60, .crow_back_max = 120,
     .bush_cost = 35, .bush_growth = 10,
@@ -325,7 +325,7 @@ static void load(void) {
         else if (!strcmp(k, "shield_prog")) st.shield_prog = (long)v;
         else if (!strcmp(k, "lost")) st.lost = (long)v;
         else if (!strcmp(k, "upgrade")) old_upgrade = v != 0;   // old saves: one upgrade for all
-        else if (!strcmp(k, "sun")) sun = v != 0;
+        else if (!strcmp(k, "sun")) sun = v < 0 ? 0 : (int)v;
         else if (!strcmp(k, "crow")) { if (v) bush[0].crow = bush[0].crow_here = 1; }   // old saves: one crow
         else if (!strcmp(k, "piles")) have_npiles = v < 1 ? 1 : v > NPILES ? NPILES : (int)v;
         else if (!strcmp(k, "bushes")) nbush = v < 1 ? 1 : v > MAXBUSH ? MAXBUSH : (int)v;
@@ -572,7 +572,7 @@ static void crow_tick(double t);
 // a random pause before a bush's next word; the sun makes it shorter
 static double spawn_pause(void) {
     double p = cfg.spawn_min + (cfg.spawn_max - cfg.spawn_min) * (rand() / (double)RAND_MAX);
-    return p / (sun ? cfg.sun_mult : 1);
+    return p / (1 + sun * (cfg.sun_mult - 1));   // 1 sun x2, 2 suns x3 ...
 }
 
 static void tick(double t, double dt) {
@@ -727,6 +727,7 @@ static int show_crow(void)  { return (nbush > 1 || ncrows() > 0) && ncrows() == 
 static int show_golem(void) { return ncrows() > 0 || ngolems > 0 || nbush > 2; }
 static int show_pile(void)  { return ngolems > 0 || npiles > 1; }
 static int show_sun(void)   { return npiles > 1 || sun; }
+static double sun_price(void) { return cfg.sun_cost * (sun + 1); }   // 3500, 7000, 10500 ...
 
 static int each_target(TargetFn f, void *ctx) {
     for (int p = 0; p < npiles; p++) {
@@ -741,7 +742,7 @@ static int each_target(TargetFn f, void *ctx) {
     if (cheapest_upgrade() > 0 && f(":upgrade", T_UPGRADE, 0, ctx)) return 1;
     if (nbush < MAXBUSH && f(":bush", T_BUSH, 0, ctx)) return 1;
     if (show_crow() && free_bush() >= 0 && f(":crow", T_CROW, 0, ctx)) return 1;
-    return show_sun() && !sun && f(":sun", T_SUN, 0, ctx);
+    return show_sun() && f(":sun", T_SUN, 0, ctx);
 }
 
 static int is_prefix_fn(const char *s, int kind, int idx, void *ctx) {
@@ -878,11 +879,12 @@ static void complete(double t) {
             else { crowing = 1; say(t, "a crow! which bush? press its number (1 is the right one)"); msg_until = t + 1e9; }
         }
     } else if (h.kind == T_SUN) {
-        if (st.clouds >= cfg.sun_cost) {
-            st.clouds -= cfg.sun_cost;
-            sun = 1;
-            say(t, "the sun is up: words come %g times faster", cfg.sun_mult);
-        } else say(t, "the sun costs %s" CLOUD ", you have %s", num(cfg.sun_cost), num(st.clouds));
+        double c = sun_price();
+        if (st.clouds >= c) {
+            st.clouds -= c;
+            sun++;
+            say(t, "%d sun%s up: words come %g times faster", sun, sun > 1 ? "s are" : " is", 1 + sun * (cfg.sun_mult - 1));
+        } else say(t, "a sun costs %s" CLOUD ", you have %s", num(c), num(st.clouds));
     } else {
         double p = golem_price();
         if (placing) say(t, "first put the golem you have: press a pile number");
@@ -1158,6 +1160,7 @@ static void draw(double t) {
         int f = (int)(t * 1.5) & 1;
         for (int r = 0; r < 3; r++) put(sy + r, sx, rays[f][r], COLOR_PAIR(C_CORN) | A_BOLD);
         putu(sy + 1, sx + 3, "☀", COLOR_PAIR(C_CORN) | A_BOLD);
+        if (sun > 1) { char n[16]; snprintf(n, sizeof n, "×%d", sun); putu(sy + 3, sx + 2, n, COLOR_PAIR(C_CORN) | A_BOLD); }
     }
 
     // ground
@@ -1236,7 +1239,7 @@ static void draw(double t) {
     else if (npiles == NPILES) { put(row, x, "golems 4/4", DIM); x += 14; }
     if (cheapest_upgrade() > 0) x = shop_item(row, x, ":upgrade", cheapest_upgrade(), 0);
     if (show_pile() && npiles < NPILES) x = shop_item(row, x, ":pile", pile_price(), npiles);
-    if (show_sun() && !sun) x = shop_item(row, x, ":sun", cfg.sun_cost, 0);
+    if (show_sun()) x = shop_item(row, x, ":sun", sun_price(), sun);
     if (ngolems && npiles > 1) word_at(row, x, ":move", 0, DIM);
 
     // the input line
