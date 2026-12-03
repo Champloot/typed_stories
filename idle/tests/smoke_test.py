@@ -9,7 +9,10 @@ SHOOS = re.findall(r'"([^"]+)"', open(os.path.join(HERE, "..", "src", "words.h")
 
 def start(tmp, ini, sav=None, lang="C.UTF-8"):
     ini_path = os.path.join(tmp, "test.ini")
-    open(ini_path, "w").write(ini)
+    # the balance these tests were written for; a test's own lines override it
+    old = ("streak_on = 1\nbush_cost = 150\npile_cost = 200\ncrow_cost = 200\ncrow_growth = 1\n"
+           "golem_cost = 500\nspawn_min = 5\nspawn_max = 10\nearly_words = 0\ncow_first_delay = 25\n")
+    open(ini_path, "w").write(old + ini)
     if sav is None: sav = "piles 4\n"        # the tests were written for 4 places
     elif "piles" not in sav: sav = "piles 4\n" + sav
     open(os.path.join(tmp, "s.sav"), "w").write(sav)

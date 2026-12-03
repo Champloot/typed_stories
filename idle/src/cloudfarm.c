@@ -50,20 +50,24 @@ static struct {
     double autosave_secs;
     double streak_first, streak_max, streak_loss;   // steps 2, 4, 8 ... 1024; a typo: -streak_loss words
     double shield_words;                            // at the top step: a shield every N words
+    double streak_on;                               // 0: no streak, typos cost nothing (for now)
+    double cow_start;                               // where the cow appears: share of the width
+    double early_words, early_min, early_max;       // the first N words are this long
 } cfg = {
-    .spawn_min = 5, .spawn_max = 10, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
+    .spawn_min = 2, .spawn_max = 7, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
     .cow_speed = 2, .cow_push = 20, .cow_back_speed = 40,
-    .cow_first_delay = 25, .cow_rest = 4,
+    .cow_first_delay = 10, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
-    .golem_cost = 500, .golem_growth = 1.15, .golem_pause = 2,
+    .golem_cost = 125, .golem_growth = 1.15, .golem_pause = 2,
     .golem_secs = {10, 7, 6, 5}, .upgrade_cost = {0, 1000, 1500, 5000},
     .sun_cost = 10000, .sun_mult = 2,
-    .crow_cost = 200, .crow_growth = 1, .crow_every_min = 10, .crow_every_max = 20, .crow_push = 20, .crow_scare = 0.125,
+    .crow_cost = 40, .crow_growth = 2, .crow_every_min = 10, .crow_every_max = 20, .crow_push = 20, .crow_scare = 0.125,
     .crow_back_min = 60, .crow_back_max = 120,
-    .bush_cost = 150, .bush_growth = 10,
-    .pile_cost = 200, .pile_growth = 10, .pile_cap = 8,
+    .bush_cost = 35, .bush_growth = 10,
+    .pile_cost = 60, .pile_growth = 10, .pile_cap = 8,
     .autosave_secs = 30,
-    .streak_first = 2, .streak_max = 1024, .streak_loss = 1, .shield_words = 10,
+    .streak_first = 2, .streak_max = 1024, .streak_loss = 1, .shield_words = 10, .streak_on = 0, .cow_start = 0.1,
+    .early_words = 30, .early_min = 5, .early_max = 8,
 };
 
 static void cfg_set(const char *key, double v) {
@@ -85,6 +89,8 @@ static void cfg_set(const char *key, double v) {
         {"autosave_secs", &cfg.autosave_secs}, {"golem_pause", &cfg.golem_pause},
         {"streak_first", &cfg.streak_first}, {"streak_max", &cfg.streak_max},
         {"streak_loss", &cfg.streak_loss}, {"shield_words", &cfg.shield_words},
+        {"streak_on", &cfg.streak_on}, {"cow_start", &cfg.cow_start},
+        {"early_words", &cfg.early_words}, {"early_min", &cfg.early_min}, {"early_max", &cfg.early_max},
         {"golem_secs", &cfg.golem_secs[0]}, {"golem_secs_1", &cfg.golem_secs[1]},
         {"golem_secs_2", &cfg.golem_secs[2]}, {"golem_secs_3", &cfg.golem_secs[3]},
         {"upgrade_1", &cfg.upgrade_cost[1]}, {"upgrade_2", &cfg.upgrade_cost[2]},
@@ -439,7 +445,7 @@ static double streak_bonus(long n) { return streak_step(n) / 100.0; }
 static void earn(const char *w, int x, int y, int by_golem, double t) {
     char s[32];
     double v = word_value(w);
-    if (!by_golem) {                     // your word: the streak grows
+    if (!by_golem && cfg.streak_on) {    // your word: the streak grows
         st.streak++;
         if (st.streak > st.best_streak) st.best_streak = st.streak;
         if (st.streak == streak_step(st.streak))
@@ -451,7 +457,7 @@ static void earn(const char *w, int x, int y, int by_golem, double t) {
             say(t, "a shield! it takes your next typo");
         }
     }
-    v = round(v * (1 + streak_bonus(st.streak)));   // your streak pays for golems' words too
+    if (cfg.streak_on) v = round(v * (1 + streak_bonus(st.streak)));   // your streak pays for golems' words too
     snprintf(s, sizeof s, "+%s" CLOUD, num(v));
     pop(s, x, y, by_golem, t);
     st.clouds += v;
@@ -489,8 +495,11 @@ static int heading(int p) {           // words on the pile + words flying to it
 static void spawn_word(double t, int from) {
     if (nfly >= MAXFLY) return;
     const char *s = NULL;
-    for (int tries = 0; tries < 30 && !s; tries++) {
+    int early = st.words < (long)cfg.early_words;   // the first words: 5..8 letters
+    for (int tries = 0, skips = 0; tries < 30 && !s; tries++) {
         const char *c = WORDS[rand() % NWORDS];
+        int len = (int)strlen(c);
+        if (early && (len < (int)cfg.early_min || len > (int)cfg.early_max) && skips++ < 2000) { tries--; continue; }
         if (!word_in_play(c)) s = c;
     }
     if (!s) return;
@@ -527,6 +536,8 @@ static void land(int i, double t) {
 
 // the base speed times the number of bushes that are up: with 3 bushes up
 // it walks 3 times as fast, with 4 of 5 eaten as if there were just one
+static double cow_home(void) { return W * cfg.cow_start; }
+
 static double cow_speed(double t) {
     int n = alive_count(t);
     return cfg.cow_speed * (n > 1 ? n : 1);
@@ -591,7 +602,7 @@ static void tick(double t, double dt) {
     // the cow
     if (!cow.on) {
         if (t >= cow.next_at && alive(0, t)) {
-            cow.on = 1; cow.eating = 0; cow.x = -COW_W; cow.back = 0;
+            cow.on = 1; cow.eating = 0; cow.x = cow_home(); cow.back = 0;   // on screen right away
             new_shoo();
         }
     } else if (cow.eating) {
@@ -611,7 +622,7 @@ static void tick(double t, double dt) {
         if (m > cow.back) m = cow.back;
         cow.x -= m;
         cow.back -= m;
-        if (cow.x < -COW_W + 2) { cow.x = -COW_W + 2; cow.back = 0; }
+        if (cow.x < 0) { cow.x = 0; cow.back = 0; }   // pushed back to the left edge at most
     } else {
         double before = cow.x + COW_W;   // the nose
         cow.x += cow_speed(t) * dt;
@@ -683,6 +694,13 @@ static double cheapest_upgrade(void) {
 enum { T_WORD, T_SHOO, T_GOLEM, T_UPGRADE, T_SUN, T_CROW, T_BUSH, T_PILE };
 typedef int (*TargetFn)(const char *s, int kind, int idx, void *ctx);
 
+// The shop opens in order: a bush, then a crow, a golem, a place, the sun.
+// Each one shows up once you have bought the one before it.
+static int show_crow(void)  { return nbush > 1 || ncrows() > 0; }
+static int show_golem(void) { return ncrows() > 0 || ngolems > 0; }
+static int show_pile(void)  { return ngolems > 0 || npiles > 1; }
+static int show_sun(void)   { return npiles > 1 || sun; }
+
 static int each_target(TargetFn f, void *ctx) {
     for (int p = 0; p < npiles; p++) {
         Pile *pl = &piles[p];
@@ -690,12 +708,12 @@ static int each_target(TargetFn f, void *ctx) {
         if (pl->lock && pl->lock < pl->n && f(pl->b[pl->lock - 1].text, T_WORD, p * PMAX + pl->lock - 1, ctx)) return 1;
     }
     if (cow.on && !cow.eating && f(SHOOS[cow.shoo], T_SHOO, 0, ctx)) return 1;
-    if (ngolems < npiles && f(":golem", T_GOLEM, 0, ctx)) return 1;
-    if (npiles < NPILES && f(":pile", T_PILE, 0, ctx)) return 1;
+    if (show_golem() && ngolems < npiles && f(":golem", T_GOLEM, 0, ctx)) return 1;
+    if (show_pile() && npiles < NPILES && f(":pile", T_PILE, 0, ctx)) return 1;
     if (cheapest_upgrade() > 0 && f(":upgrade", T_UPGRADE, 0, ctx)) return 1;
     if (nbush < MAXBUSH && f(":bush", T_BUSH, 0, ctx)) return 1;
-    if (free_bush() >= 0 && f(":crow", T_CROW, 0, ctx)) return 1;
-    return !sun && f(":sun", T_SUN, 0, ctx);
+    if (show_crow() && free_bush() >= 0 && f(":crow", T_CROW, 0, ctx)) return 1;
+    return show_sun() && !sun && f(":sun", T_SUN, 0, ctx);
 }
 
 static int is_prefix_fn(const char *s, int kind, int idx, void *ctx) {
@@ -857,6 +875,7 @@ static void complete(double t) {
 static void typo(double t) {
     st.typos++;
     typo_until = t + 0.2;
+    if (!cfg.streak_on) return;          // the streak is off: a typo just doesn't go in
     if (st.shield) {                     // the shield takes it, the streak stays
         st.shield = 0;
         say(t, "a typo: the shield took it");
@@ -1013,7 +1032,7 @@ static void draw(double t) {
     putu(0, 1, CLOUD, COLOR_PAIR(C_CLOUD) | A_BOLD);
     put(0, 3, num(st.clouds), COLOR_PAIR(C_CLOUD) | A_BOLD);
     // the streak: "streak 23 +16%  (+32% at 32)"
-    {
+    if (cfg.streak_on) {
         long step = streak_step(st.streak), goal = streak_goal(st.streak);
         int x = 3 + (int)strlen(num(st.clouds)) + 4;
         snprintf(s, sizeof s, "streak %ld", st.streak);
@@ -1170,13 +1189,13 @@ static void draw(double t) {
 
     // the shop line: golem 575☁ (1)   upgrade 1000☁   sun 10000☁
     int row = g + 1, x = 1;
-    if (npiles < NPILES) x = shop_item(row, x, ":pile", pile_price(), npiles);
-    if (ngolems < npiles) x = shop_item(row, x, ":golem", golem_price(), ngolems);
+    if (nbush < MAXBUSH) x = shop_item(row, x, ":bush", bush_price(), nbush);
+    if (show_crow() && free_bush() >= 0) x = shop_item(row, x, ":crow", crow_price(), ncrows());
+    if (show_golem() && ngolems < npiles) x = shop_item(row, x, ":golem", golem_price(), ngolems);
     else if (npiles == NPILES) { put(row, x, "golems 4/4", DIM); x += 14; }
     if (cheapest_upgrade() > 0) x = shop_item(row, x, ":upgrade", cheapest_upgrade(), 0);
-    if (nbush < MAXBUSH) x = shop_item(row, x, ":bush", bush_price(), nbush);
-    if (free_bush() >= 0) x = shop_item(row, x, ":crow", crow_price(), ncrows());
-    if (!sun) x = shop_item(row, x, ":sun", cfg.sun_cost, 0);
+    if (show_pile() && npiles < NPILES) x = shop_item(row, x, ":pile", pile_price(), npiles);
+    if (show_sun() && !sun) x = shop_item(row, x, ":sun", cfg.sun_cost, 0);
     if (ngolems && x + 40 < W) put(row, x, "13 = move a golem from pile 1 to 3", DIM);
 
     // the input line
