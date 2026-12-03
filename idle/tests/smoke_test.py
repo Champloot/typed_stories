@@ -125,7 +125,7 @@ with tempfile.TemporaryDirectory() as tmp:
     stop(pid, fd, stream)
 
     # crows: on a bush, caw the cow back by themselves; fly off when it comes close
-    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 4\ncrow_every = 1\n",
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 4\ncrow_every_min = 1\ncrow_every_max = 1.2\n",
                                     sav="clouds 450\nbushes 2\n")
     pump(fd, stream, 0.3)
     typ(fd, stream, ":crow"); pump(fd, stream, 0.1)
@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory() as tmp:
     stop(pid, fd, stream)
     sav = open(os.path.join(tmp, "s.sav")).read()
     check("crow_on 1" in sav and "crow_on 2" in sav, "crows saved")
-    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 25\ncrow_every = 99\n",
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 25\ncrow_every_min = 99\ncrow_every_max = 99\n",
                                     sav="bushes 1\ncrow_on 1\n")
     flew = False
     for _ in range(45):

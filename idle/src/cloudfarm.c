@@ -44,18 +44,18 @@ static struct {
     double golem_secs[4];        // seconds per letter at level 0..3
     double upgrade_cost[4];      // [1..3]: price of level 1..3
     double sun_cost, sun_mult;
-    double crow_cost, crow_growth, crow_every, crow_push, crow_scare, crow_back_min, crow_back_max;
+    double crow_cost, crow_growth, crow_every_min, crow_every_max, crow_push, crow_scare, crow_back_min, crow_back_max;
     double bush_cost, bush_growth;
     double autosave_secs;
 } cfg = {
     .spawn_every = 10, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
-    .cow_speed = 1.6, .cow_push = 20, .cow_back_speed = 40,
+    .cow_speed = 2, .cow_push = 20, .cow_back_speed = 40,
     .cow_first_delay = 25, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
     .golem_cost = 500, .golem_growth = 1.15,
     .golem_secs = {10, 7, 6, 5}, .upgrade_cost = {0, 1000, 1500, 5000},
     .sun_cost = 10000, .sun_mult = 2,
-    .crow_cost = 200, .crow_growth = 1, .crow_every = 10, .crow_push = 20, .crow_scare = 0.125,
+    .crow_cost = 200, .crow_growth = 1, .crow_every_min = 10, .crow_every_max = 20, .crow_push = 20, .crow_scare = 0.125,
     .crow_back_min = 60, .crow_back_max = 120,
     .bush_cost = 150, .bush_growth = 10,
     .autosave_secs = 30,
@@ -66,7 +66,7 @@ static void cfg_set(const char *key, double v) {
         {"spawn_every", &cfg.spawn_every}, {"word_base", &cfg.word_base},
         {"word_per_letter", &cfg.word_per_letter},
         {"crow_cost", &cfg.crow_cost}, {"crow_growth", &cfg.crow_growth},
-        {"crow_every", &cfg.crow_every}, {"crow_push", &cfg.crow_push}, {"crow_scare", &cfg.crow_scare},
+        {"crow_every_min", &cfg.crow_every_min}, {"crow_every_max", &cfg.crow_every_max}, {"crow_push", &cfg.crow_push}, {"crow_scare", &cfg.crow_scare},
         {"bush_cost", &cfg.bush_cost}, {"bush_growth", &cfg.bush_growth},
         {"crow_back_min", &cfg.crow_back_min}, {"crow_back_max", &cfg.crow_back_max},
         {"fly_secs", &cfg.fly_secs}, {"cow_speed", &cfg.cow_speed},
@@ -577,7 +577,7 @@ static void crow_tick(double t) {
         if (cow.on && !cow.eating && nose > 0 && t >= k->next_caw) {   // the cow is on screen: CAW
             cow.back += cfg.crow_push;
             k->cawed_at = t;
-            k->next_caw = t + cfg.crow_every;
+            k->next_caw = t + cfg.crow_every_min + (cfg.crow_every_max - cfg.crow_every_min) * (rand() / (double)RAND_MAX);
         }
     }
 }
@@ -658,7 +658,7 @@ static void put_crow(int b, double t) {
     Bush *k = &bush[b];
     k->crow = k->crow_here = 1;
     k->next_caw = t + 1;
-    say(t, "a crow sits on bush %d. it caws at the cow every %gs", b + 1, cfg.crow_every);
+    say(t, "a crow sits on bush %d. it caws at the cow every %g-%gs", b + 1, cfg.crow_every_min, cfg.crow_every_max);
 }
 
 static void upgrade_golem(int p, double t) {
