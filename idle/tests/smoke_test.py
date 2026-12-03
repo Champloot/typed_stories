@@ -47,10 +47,12 @@ def piles(screen):
         c = COLS * (2 * p + 1) // 8
         ws = []
         for y in range(shelf - 1, 0, -1):
-            seg = d[y][max(0, c - 12):c + 12]
-            m = re.findall(r"[a-z]+", seg)
+            lo = max(0, c - 12)
+            seg = d[y][lo:c + 12]
+            # bricks have a background colour, words in the air don't
+            m = [mm for mm in re.finditer(r"[a-z]+", seg) if screen.buffer[y][lo + mm.start()].bg != "default"]
             if not m: break
-            ws.append(m[0])
+            ws.append(m[0].group())
         out.append(ws)
     return out
 
@@ -71,14 +73,17 @@ with tempfile.TemporaryDirectory() as tmp:
     ps = piles(screen)
     sizes = sorted(len(p) for p in ps)
     check(sum(sizes) >= 6 and sizes[-1] - sizes[0] <= 1, f"piles even: {[len(p) for p in ps]}")
-    # a lower word can't be typed
-    big = max(ps, key=len)
-    before = stat(screen, "words")
-    typ(fd, stream, big[0]); pump(fd, stream, 0.1); typ(fd, stream, "\x1b")
-    check(stat(screen, "words") == before, f"the bottom word '{big[0]}' can't be typed")
-    # the top one can
-    typ(fd, stream, big[-1]); pump(fd, stream, 0.2)
-    check(stat(screen, "words") == before + 1 and clouds(screen) == 10, f"the top word '{big[-1]}' gives 10 clouds")
+    stop(pid, fd, stream)
+
+    # a pile is a stack: only the top word can be typed
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n",
+                                    sav="pile 3 0 willow autumn\n")
+    pump(fd, stream, 0.4)
+    check(piles(screen)[2] == ["willow", "autumn"], "pile 3 read back from the save")
+    typ(fd, stream, "willow"); pump(fd, stream, 0.1); typ(fd, stream, "\x1b")
+    check(stat(screen, "words") == 0, "the bottom word 'willow' can't be typed")
+    typ(fd, stream, "autumn"); pump(fd, stream, 0.2)
+    check(stat(screen, "words") == 1 and clouds(screen) == 10, "the top word 'autumn' gives 10 clouds")
     print("\n".join(screen.display))
     stop(pid, fd, stream)
 
@@ -91,10 +96,19 @@ with tempfile.TemporaryDirectory() as tmp:
         typ(fd, stream, said); pump(fd, stream, 0.3)
         check(stat(screen, "shoos") == 1, "typing it sends the cow back")
     stop(pid, fd, stream)
-    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 60\neat_secs = 0.3\n", sav="")
-    pump(fd, stream, 3)
-    check("regrows in" in text(screen), "left alone, the cow eats the corn")
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 30\neat_secs = 0.3\n", sav="")
+    pump(fd, stream, 2.6)
+    check(stat(screen, "cow ate") == 1, "left alone, the cow eats the middle corn first")
+    pump(fd, stream, 2.5)
+    print("\n".join(screen.display[-12:]))
+    check(stat(screen, "cow ate") == 2, "then walks on and eats the right one")
     stop(pid, fd, stream)
+
+    # --reset removes the save
+    import subprocess as sp
+    env = dict(os.environ, CLOUDFARM_SAVE=os.path.join(tmp, "s.sav"))
+    out = sp.run([BIN, "--reset"], env=env, capture_output=True, text=True).stdout
+    check("progress reset" in out and not os.path.exists(os.path.join(tmp, "s.sav")), "--reset removes the save")
 
     # a golem on pile 2 types its words
     pid, fd, screen, stream = start(tmp, "spawn_every = 0.3\nfly_secs = 0.3\ncow_first_delay = 99\ngolem_secs = 0.125\n",

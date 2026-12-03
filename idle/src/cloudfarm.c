@@ -1,6 +1,6 @@
 // cloudfarm: an idle typing game in the terminal.
 //
-// The corn shoots words up; they fall into 4 piles (the smallest pile
+// Two corn bushes, one in the middle and one on the right, shoot words up; they fall into 4 piles (the smallest pile
 // first) and stack. A pile is a stack: only its top word can be typed.
 // Each word gives clouds (☁). A cow walks from the left towards the corn;
 // type the phrase in its bubble to send it back. If it gets there, it eats
@@ -127,7 +127,7 @@ typedef struct {
     int held_n;             // letters of it typed
     double prog;            // 0..1 of the next letter
 } Pile;
-typedef struct { char text[WORD_LEN]; double born; int pile; } Flyer;
+typedef struct { char text[WORD_LEN]; double born; int pile, from; } Flyer;   // from: the bush
 typedef struct { char text[24]; int x, y; double born; int golem; } Pop;
 
 static struct {
@@ -150,10 +150,15 @@ static struct {
     double back;        // columns still to go back
     double next_at;     // when it comes out (when !on)
     double eat_until;
+    int eats;           // the bush being eaten
     int shoo;           // index in SHOOS
 } cow;
 
-static double wilt_until, next_spawn, last_save;
+// Two bushes: [0] in the middle of the field, [1] on the right. The cow
+// meets the middle one first; each one wilts on its own after it's eaten.
+#define NBUSH 2
+static struct { double wilt_until, next_spawn; } bush[NBUSH];
+static double last_save;
 static char buf[WORD_LEN];
 static int blen;
 static int placing;       // a golem was bought and waits for a pile number
@@ -332,7 +337,8 @@ static int ground(void) { return H - 3; }
 static int shelf(void) { return ground() - COW_H - 6; }   // labels, golem progress, a gap, 3 rows of bubble
 static int pile_max(void) { int m = shelf() - 2; return m < 1 ? 1 : m > PMAX ? PMAX : m; }
 static int pile_cx(int p) { return W * (2 * p + 1) / (2 * NPILES); }
-static int corn_x(void) { return W - 2 - CORN_W; }
+static int corn_x(int b) { return b == 0 ? W / 2 - CORN_W / 2 : W - 2 - CORN_W; }
+static int alive(int b, double t) { return t >= bush[b].wilt_until; }
 static int pile_y(int i) { return shelf() - 1 - i; }      // row of the i-th word from the bottom
 
 // ---------------------------------------------------------------- game
@@ -379,7 +385,7 @@ static int heading(int p) {           // words on the pile + words flying to it
     return n;
 }
 
-static void spawn_word(double t) {
+static void spawn_word(double t, int from) {
     if (nfly >= MAXFLY) return;
     const char *s = NULL;
     for (int tries = 0; tries < 30 && !s; tries++) {
@@ -398,6 +404,7 @@ static void spawn_word(double t) {
     snprintf(f->text, sizeof f->text, "%s", s);
     f->born = t;
     f->pile = pick;
+    f->from = from;
 }
 
 static void land(int i, double t) {
@@ -428,12 +435,13 @@ static void tick(double t, double dt) {
     for (int i = 0; i < nfly; i++)
         if (t - fly[i].born >= cfg.fly_secs) { land(i, t); i--; }
 
-    // the corn shoots words, unless it was eaten
-    int growing = t >= wilt_until && !cow.eating;
-    if (!growing) next_spawn = t + 1;
-    else if (t >= next_spawn) {
-        spawn_word(t);
-        next_spawn = t + cfg.spawn_every / (sun ? cfg.sun_mult : 1);
+    // each bush shoots words, unless it was eaten (or is being eaten)
+    for (int b = 0; b < NBUSH; b++) {
+        if (!alive(b, t) || (cow.eating && cow.eats == b)) { bush[b].next_spawn = t + 1; continue; }
+        if (t >= bush[b].next_spawn) {
+            spawn_word(t, b);
+            bush[b].next_spawn = t + cfg.spawn_every / (sun ? cfg.sun_mult : 1);
+        }
     }
 
     // a golem takes the top word into its hands and types it
@@ -460,17 +468,21 @@ static void tick(double t, double dt) {
 
     // the cow
     if (!cow.on) {
-        if (t >= cow.next_at && t >= wilt_until) {
+        if (t >= cow.next_at && alive(NBUSH - 1, t)) {
             cow.on = 1; cow.eating = 0; cow.x = -COW_W; cow.back = 0;
             new_shoo();
         }
     } else if (cow.eating) {
         if (t >= cow.eat_until) {
-            cow.on = 0; cow.eating = 0;
-            wilt_until = t + cfg.wilt_secs;
-            cow.next_at = wilt_until + cfg.cow_rest;
+            int b = cow.eats;
+            cow.eating = 0;
+            bush[b].wilt_until = t + cfg.wilt_secs;
             st.eaten++;
-            say(t, "the cow ate the corn. no words for %.0fs", cfg.wilt_secs);
+            if (b == NBUSH - 1) {          // the last bush: the cow goes home, fed
+                cow.on = 0;
+                cow.next_at = bush[b].wilt_until + cfg.cow_rest;
+                say(t, "the cow ate the corn on the right. it regrows in %.0fs", cfg.wilt_secs);
+            } else say(t, "the cow ate the middle corn and walks on!");
         }
     } else if (cow.back > 0) {
         double m = cfg.cow_back_speed * dt;
@@ -479,12 +491,16 @@ static void tick(double t, double dt) {
         cow.back -= m;
         if (cow.x < -COW_W + 2) { cow.x = -COW_W + 2; cow.back = 0; }
     } else {
+        double before = cow.x + COW_W;   // the nose
         cow.x += cow_speed() * dt;
-        if (cow.x + COW_W >= corn_x()) {
-            cow.x = corn_x() - COW_W;
-            cow.eating = 1;
-            cow.eat_until = t + cfg.eat_secs;
-        }
+        for (int b = 0; b < NBUSH; b++)    // a living bush the nose just reached: eat it
+            if (alive(b, t) && before <= corn_x(b) && cow.x + COW_W >= corn_x(b)) {
+                cow.x = corn_x(b) - COW_W;
+                cow.eating = 1;
+                cow.eats = b;
+                cow.eat_until = t + cfg.eat_secs;
+                break;
+            }
     }
 }
 
@@ -740,7 +756,7 @@ static void draw(double t) {
         refresh();
         return;
     }
-    int g = ground(), sh = shelf(), cx = corn_x();
+    int g = ground(), sh = shelf();
     char s[200];
 
     // top line
@@ -805,7 +821,7 @@ static void draw(double t) {
         double k = (t - f->born) / cfg.fly_secs;
         if (k > 1) k = 1;
         int len = (int)strlen(f->text);
-        double x0 = cx + CORN_W / 2.0 - len / 2.0, y0 = g - CORN_H - 1;
+        double x0 = corn_x(f->from) + CORN_W / 2.0 - len / 2.0, y0 = g - CORN_H - 1;
         double x1 = pile_cx(f->pile) - (len + 2) / 2 + 1;
         int above = 0;
         for (int j = 0; j < i; j++) if (fly[j].pile == f->pile) above++;
@@ -829,19 +845,23 @@ static void draw(double t) {
     // ground
     hline_u(g, 0, W, "▔", COLOR_PAIR(C_GROUND));
 
-    // corn
-    int dead = t < wilt_until;
-    for (int r = 0; r < CORN_H; r++)
-        sprite(g - CORN_H + r, cx, dead ? CORN_DEAD[r] : CORN[r], COLOR_PAIR(C_CORN) | (dead ? A_DIM : A_BOLD));
-    if (dead) {
-        snprintf(s, sizeof s, "regrows in %.0fs", ceil(wilt_until - t));
-        put(g - CORN_H - 1, W - (int)strlen(s) - 1, s, DIM);
+    // corn: the middle bush and the right one
+    for (int b = 0; b < NBUSH; b++) {
+        int dead = !alive(b, t), cx = corn_x(b);
+        for (int r = 0; r < CORN_H; r++)
+            sprite(g - CORN_H + r, cx, dead ? CORN_DEAD[r] : CORN[r], COLOR_PAIR(C_CORN) | (dead ? A_DIM : A_BOLD));
+        if (dead) {
+            snprintf(s, sizeof s, "%.0fs", ceil(bush[b].wilt_until - t));
+            put(g - CORN_H + 1, cx + CORN_W / 2 - (int)strlen(s) / 2, s, DIM);   // above the stub
+        }
     }
 
     // the cow and its bubble
     if (cow.on) {
         int x = (int)floor(cow.x), y = g - COW_H;
-        double near = (cow.x + COW_W) / (double)cx;
+        int goal = corn_x(NBUSH - 1);       // red when close to the next living bush
+        for (int b = NBUSH - 1; b >= 0; b--) if (alive(b, t) && corn_x(b) >= cow.x + COW_W - 1) goal = corn_x(b);
+        double near = (cow.x + COW_W) / (double)goal;
         attr_t a = COLOR_PAIR(near > 0.75 ? C_DANGER : C_COW) | A_BOLD;
         for (int r = 0; r < COW_H; r++) {
             const char *line = cow.eating ? COW_EAT[r] : COW[r];
@@ -886,7 +906,7 @@ static void draw(double t) {
 
 static void on_signal(int sig) { (void)sig; quit = 1; }
 
-int main(void) {
+int main(int argc, char **argv) {
     setlocale(LC_ALL, "");          // UTF-8 for ncursesw (☁, ▀, the bubble)...
     setlocale(LC_NUMERIC, "C");     // ...but numbers with a dot: in ru_RU "0.5" would read as 0
     cfg_load();
@@ -902,6 +922,15 @@ int main(void) {
     srand(seed ? (unsigned)atoi(seed) : (unsigned)time(NULL) ^ (unsigned)getpid());
 
     save_init();
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--reset")) {
+            if (remove(save_path) == 0) printf("progress reset: %s removed\n", save_path);
+            else printf("nothing to reset: %s doesn't exist\n", save_path);
+            return 0;
+        }
+        fprintf(stderr, "usage: %s [--reset]\n", argv[0]);
+        return 2;
+    }
     load();
 
     struct sigaction sa = {0};
@@ -935,7 +964,7 @@ int main(void) {
     getmaxyx(stdscr, H, W);
 
     double t = now();
-    next_spawn = t + 1;
+    for (int b = 0; b < NBUSH; b++) bush[b].next_spawn = t + 1 + b * cfg.spawn_every / 2;   // not both at once
     cow.next_at = t + cfg.cow_first_delay;
     last_save = t;
     double prev = t;
