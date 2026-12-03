@@ -47,7 +47,7 @@ static struct {
     double crow_cost, crow_growth, crow_every_min, crow_every_max, crow_push, crow_scare, crow_back_min, crow_back_max;
     double bush_cost, bush_growth;
     double autosave_secs;
-    double streak_first, streak_max, streak_loss;   // steps 2, 4, 8 ... 1024; a typo: -log2(step) words
+    double streak_first, streak_max, streak_loss;   // steps 2, 4, 8 ... 1024; a typo: -streak_loss words
     double shield_words;                            // at the top step: a shield every N words
 } cfg = {
     .spawn_min = 5, .spawn_max = 15, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
@@ -409,8 +409,7 @@ static double word_value(const char *w) { return cfg.word_base + cfg.word_per_le
 // The streak goes in steps of powers of two: 2, 4, 8 ... up to 1024.
 // The step you have reached is also the bonus in percent: 8 words +8%,
 // 64 words +64%, 1024 words +1024%. The next step is the goal. A typo
-// takes away as many words as the power of two of the step reached:
-// at 8..15 (2^3) -3, at 16..31 -4, at 512..1023 -9; below 2 it's -1.
+// takes streak_loss words away (1).
 static long streak_step(long n) {        // the step reached, 0 if none
     long s = 0;
     for (long k = (long)cfg.streak_first; k <= (long)cfg.streak_max && n >= k; k *= 2) s = k;
@@ -813,8 +812,7 @@ static void typo(double t) {
         say(t, "a typo: the shield took it");
         return;
     }
-    long step = streak_step(st.streak);
-    long lose = step ? lround(log2((double)step) * cfg.streak_loss) : 1;
+    long lose = lround(cfg.streak_loss);
     if (lose < 1) lose = 1;
     if (lose > st.streak) lose = st.streak;
     if (lose) say(t, "a typo: streak -%ld (%ld -> %ld)", lose, st.streak, st.streak - lose);
