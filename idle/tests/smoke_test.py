@@ -152,6 +152,18 @@ with tempfile.TemporaryDirectory() as tmp:
     check(flew, "the cow came within 1/8 of the screen: the crow flew off")
     stop(pid, fd, stream)
 
+    # a streak without typos: from the 10th clean word +25%
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n",
+                                    sav="streak 9\npile 1 0 autumn\npile 2 0 hen\n")
+    pump(fd, stream, 0.3)
+    typ(fd, stream, "autumn"); pump(fd, stream, 0.1)
+    check(clouds(screen) == 15 and "streak 10 +25%" in screen.display[0], "the 10th clean word: 12 + 25% = 15")
+    typ(fd, stream, "q"); pump(fd, stream, 0.1)
+    check("streak 0" in screen.display[0] and "streak of 10 is gone" in text(screen), "a typo resets the streak")
+    typ(fd, stream, "hen"); pump(fd, stream, 0.1)
+    check(clouds(screen) == 21, "no bonus after the typo: hen gives 6")
+    stop(pid, fd, stream)
+
     # shop items start with ':', so "sundown" types fine
     pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n",
                                     sav="clouds 0\npile 1 0 sundown\npile 2 0 pea\npile 3 0 peach\n")

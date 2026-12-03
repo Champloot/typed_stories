@@ -47,6 +47,7 @@ static struct {
     double crow_cost, crow_growth, crow_every_min, crow_every_max, crow_push, crow_scare, crow_back_min, crow_back_max;
     double bush_cost, bush_growth;
     double autosave_secs;
+    double streak_at[4], streak_bonus[4];   // N clean words in a row: +bonus to a word
 } cfg = {
     .spawn_min = 5, .spawn_max = 15, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
     .cow_speed = 2, .cow_push = 20, .cow_back_speed = 40,
@@ -59,6 +60,7 @@ static struct {
     .crow_back_min = 60, .crow_back_max = 120,
     .bush_cost = 150, .bush_growth = 10,
     .autosave_secs = 30,
+    .streak_at = {10, 50, 100, 200}, .streak_bonus = {0.25, 0.5, 0.75, 1},
 };
 
 static void cfg_set(const char *key, double v) {
@@ -77,6 +79,10 @@ static void cfg_set(const char *key, double v) {
         {"wilt_secs", &cfg.wilt_secs}, {"shoo_value", &cfg.shoo_value},
         {"golem_cost", &cfg.golem_cost}, {"golem_growth", &cfg.golem_growth},
         {"autosave_secs", &cfg.autosave_secs},
+        {"streak_1", &cfg.streak_at[0]}, {"streak_2", &cfg.streak_at[1]},
+        {"streak_3", &cfg.streak_at[2]}, {"streak_4", &cfg.streak_at[3]},
+        {"bonus_1", &cfg.streak_bonus[0]}, {"bonus_2", &cfg.streak_bonus[1]},
+        {"bonus_3", &cfg.streak_bonus[2]}, {"bonus_4", &cfg.streak_bonus[3]},
         {"golem_secs", &cfg.golem_secs[0]}, {"golem_secs_1", &cfg.golem_secs[1]},
         {"golem_secs_2", &cfg.golem_secs[2]}, {"golem_secs_3", &cfg.golem_secs[3]},
         {"upgrade_1", &cfg.upgrade_cost[1]}, {"upgrade_2", &cfg.upgrade_cost[2]},
@@ -147,6 +153,7 @@ typedef struct { char text[24]; int x, y; double born; int golem; } Pop;
 static struct {
     double clouds, total;
     long words, shoos, eaten, typos, by_golem, lost;
+    long streak, best_streak;   // words you typed in a row without a typo
 } st;
 
 static Pile piles[NPILES];
@@ -248,8 +255,8 @@ static void save(void) {
     snprintf(tmp, sizeof tmp, "%s.tmp", save_path);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
-    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nsun %d\nbushes %d\n",
-            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, sun, nbush);
+    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nsun %d\nbushes %d\nstreak %ld\nbest_streak %ld\n",
+            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, sun, nbush, st.streak, st.best_streak);
     for (int b = 0; b < nbush; b++) if (bush[b].crow) fprintf(f, "crow_on %d\n", b + 1);
     for (int p = 0; p < NPILES; p++) {
         fprintf(f, "pile %d %d", p + 1, piles[p].golem);
@@ -296,6 +303,8 @@ static void load(void) {
         else if (!strcmp(k, "eaten")) st.eaten = (long)v;
         else if (!strcmp(k, "typos")) st.typos = (long)v;
         else if (!strcmp(k, "by_golem")) st.by_golem = (long)v;
+        else if (!strcmp(k, "streak")) st.streak = (long)v;
+        else if (!strcmp(k, "best_streak")) st.best_streak = (long)v;
         else if (!strcmp(k, "lost")) st.lost = (long)v;
         else if (!strcmp(k, "upgrade")) old_upgrade = v != 0;   // old saves: one upgrade for all
         else if (!strcmp(k, "sun")) sun = v != 0;
@@ -393,9 +402,21 @@ static void pop(const char *text, int x, int y, int golem, double t) {
 // a word gives more the longer it is
 static double word_value(const char *w) { return cfg.word_base + cfg.word_per_letter * (double)strlen(w); }
 
+// the bonus for a streak of clean words: 10 in a row +25%, 50 +50%, ...
+static int streak_level(long n) { int l = 0; while (l < 4 && n >= (long)cfg.streak_at[l]) l++; return l; }
+static double streak_bonus(long n) { int l = streak_level(n); return l ? cfg.streak_bonus[l - 1] : 0; }
+
 static void earn(const char *w, int x, int y, int by_golem, double t) {
     char s[32];
     double v = word_value(w);
+    if (!by_golem) {                     // your word: the streak grows and pays
+        st.streak++;
+        if (st.streak > st.best_streak) st.best_streak = st.streak;
+        int l = streak_level(st.streak);
+        if (l && st.streak == (long)cfg.streak_at[l - 1])
+            say(t, "%ld words without a typo: words give +%.0f%% now", st.streak, cfg.streak_bonus[l - 1] * 100);
+        v = round(v * (1 + streak_bonus(st.streak)));
+    }
     snprintf(s, sizeof s, "+%s" CLOUD, num(v));
     pop(s, x, y, by_golem, t);
     st.clouds += v;
@@ -756,7 +777,12 @@ static void complete(double t) {
     clear_buf();
 }
 
-static void typo(double t) { st.typos++; typo_until = t + 0.2; }
+static void typo(double t) {
+    st.typos++;
+    typo_until = t + 0.2;
+    if (st.streak >= (long)cfg.streak_at[0]) say(t, "a typo: the streak of %ld is gone", st.streak);
+    st.streak = 0;
+}
 
 static void key(int ch, double t) {
     if (ch == 27) {                    // esc: clear; a golem waiting goes to the biggest pile
@@ -899,6 +925,15 @@ static void draw(double t) {
     // top line
     putu(0, 1, CLOUD, COLOR_PAIR(C_CLOUD) | A_BOLD);
     put(0, 3, num(st.clouds), COLOR_PAIR(C_CLOUD) | A_BOLD);
+    // the streak: "streak 23 +25%  (+50% at 50)"
+    {
+        int l = streak_level(st.streak), x = 3 + (int)strlen(num(st.clouds)) + 4;
+        snprintf(s, sizeof s, "streak %ld", st.streak);
+        put(0, x, s, l ? COLOR_PAIR(C_TYPED) | A_BOLD : DIM);
+        x += (int)strlen(s) + 1;
+        if (l) { snprintf(s, sizeof s, "+%.0f%%", cfg.streak_bonus[l - 1] * 100); put(0, x, s, COLOR_PAIR(C_TYPED) | A_BOLD | A_REVERSE); x += (int)strlen(s) + 2; }
+        if (l < 4) { snprintf(s, sizeof s, "(+%.0f%% at %.0f)", cfg.streak_bonus[l] * 100, cfg.streak_at[l]); put(0, x, s, DIM); }
+    }
     snprintf(s, sizeof s, "words %ld  shoos %ld  cow ate %ld  broke %ld  typos %ld",
              st.words, st.shoos, st.eaten, st.lost, st.typos);
     put(0, W - (int)strlen(s) - 1, s, DIM);
