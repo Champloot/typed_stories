@@ -5,7 +5,7 @@ import pyte
 HERE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(HERE, "..", "cloudfarm")
 COLS, ROWS = 100, 30
-SHOOS = ["not today", "go home", "bad cow", "back off", "moo off", "scram", "shoo", "nope"]
+SHOOS = re.findall(r'"([^"]+)"', open(os.path.join(HERE, "..", "src", "words.h")).read().split("SHOOS[]")[1])
 
 def start(tmp, ini, sav=None, lang="C.UTF-8"):
     ini_path = os.path.join(tmp, "test.ini")
@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory() as tmp:
     typ(fd, stream, "willow"); pump(fd, stream, 0.1); typ(fd, stream, "\x1b")
     check(stat(screen, "words") == 0, "the bottom word 'willow' can't be typed")
     typ(fd, stream, "autumn"); pump(fd, stream, 0.2)
-    check(stat(screen, "words") == 1 and clouds(screen) == 10, "the top word 'autumn' gives 10 clouds")
+    check(stat(screen, "words") == 1 and clouds(screen) == 12, "the top word 'autumn' (6 letters) gives 12 clouds")
     print("\n".join(screen.display))
     stop(pid, fd, stream)
 
@@ -103,6 +103,25 @@ with tempfile.TemporaryDirectory() as tmp:
     print("\n".join(screen.display[-12:]))
     check(stat(screen, "cow ate") == 2, "then walks on and eats the right one")
     stop(pid, fd, stream)
+
+    # the crow: caws the cow back by itself; flies off when it comes close
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 4\ncrow_every = 1\n",
+                                    sav="clouds 250\n")
+    pump(fd, stream, 0.3)
+    typ(fd, stream, "crow"); pump(fd, stream, 0.2)
+    check("crow 200" not in screen.display[-2] and "<(o )__" in text(screen), "bought a crow, it sits on its post")
+    saw_caw = False
+    for _ in range(40):
+        pump(fd, stream, 0.1)
+        saw_caw = saw_caw or "CAW!" in text(screen)
+    check(saw_caw, "the crow caws")
+    check(stat(screen, "cow ate") == 0, "and keeps the cow away from the corn")
+    stop(pid, fd, stream)
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 25\ncrow_every = 99\ncrow_at = 0.4\n")
+    pump(fd, stream, 1.5)
+    check("flew off" in text(screen), "the cow came close: the crow flew off")
+    stop(pid, fd, stream)
+    check("crow 1" in open(os.path.join(tmp, "s.sav")).read(), "the crow is saved")
 
     # --reset removes the save
     import subprocess as sp

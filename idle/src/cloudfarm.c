@@ -10,7 +10,8 @@
 // slowly; nothing can knock that word out. Two digits ("13") move a golem
 // from pile 1 to 3, with the word it holds.
 // "upgrade", then a pile number: that golem types faster (3 levels each).
-// "sun" (once) makes words come faster.
+// "sun" (once) makes words come faster. A "crow" (once) caws at the cow every
+// few seconds and sends it back; it flies off when the cow comes too close.
 
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
@@ -34,28 +35,35 @@
 // ---------------------------------------------------------------- config
 
 static struct {
-    double spawn_every, word_value, fly_secs;
+    double spawn_every, word_base, word_per_letter, fly_secs;
     double cow_speed, cow_speedup, cow_push, cow_back_speed, cow_first_delay, cow_rest;
     double eat_secs, wilt_secs, shoo_value;
     double golem_cost, golem_growth;
     double golem_secs[4];        // seconds per letter at level 0..3
     double upgrade_cost[4];      // [1..3]: price of level 1..3
     double sun_cost, sun_mult;
+    double crow_cost, crow_every, crow_push, crow_at, crow_scare, crow_back_min, crow_back_max;
     double autosave_secs;
 } cfg = {
-    .spawn_every = 10, .word_value = 10, .fly_secs = 0.9,
+    .spawn_every = 10, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
     .cow_speed = 3.2, .cow_speedup = 0.2, .cow_push = 20, .cow_back_speed = 40,
     .cow_first_delay = 25, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
     .golem_cost = 500, .golem_growth = 1.15,
     .golem_secs = {10, 7, 6, 5}, .upgrade_cost = {0, 1000, 1500, 5000},
     .sun_cost = 10000, .sun_mult = 2,
+    .crow_cost = 200, .crow_every = 10, .crow_push = 20, .crow_at = 0.7, .crow_scare = 0.25,
+    .crow_back_min = 60, .crow_back_max = 120,
     .autosave_secs = 30,
 };
 
 static void cfg_set(const char *key, double v) {
     static const struct { const char *k; double *p; } keys[] = {
-        {"spawn_every", &cfg.spawn_every}, {"word_value", &cfg.word_value},
+        {"spawn_every", &cfg.spawn_every}, {"word_base", &cfg.word_base},
+        {"word_per_letter", &cfg.word_per_letter},
+        {"crow_cost", &cfg.crow_cost}, {"crow_every", &cfg.crow_every}, {"crow_push", &cfg.crow_push},
+        {"crow_at", &cfg.crow_at}, {"crow_scare", &cfg.crow_scare},
+        {"crow_back_min", &cfg.crow_back_min}, {"crow_back_max", &cfg.crow_back_max},
         {"fly_secs", &cfg.fly_secs}, {"cow_speed", &cfg.cow_speed},
         {"cow_speedup", &cfg.cow_speedup}, {"cow_push", &cfg.cow_push},
         {"cow_back_speed", &cfg.cow_back_speed}, {"cow_first_delay", &cfg.cow_first_delay},
@@ -141,6 +149,17 @@ static int nfly;
 static Pop pops[16];
 static int ngolems;
 static int sun;            // bought once
+
+// The crow: bought once. It sits on a post at crow_at of the width and
+// caws at the cow; when the cow gets within crow_scare of the width, it
+// flies off and comes back 1-2 minutes later.
+static struct {
+    int owned, here;
+    double next_caw;      // when it may caw again
+    double cawed_at;      // for the "CAW!" on screen
+    double left_at;       // for the flying-off picture
+    double back_at;       // when it comes back (when !here)
+} crow;
 #define MAX_LEVEL 3
 static int upgrading;      // "upgrade" typed, waits for a pile number
 
@@ -220,8 +239,8 @@ static void save(void) {
     snprintf(tmp, sizeof tmp, "%s.tmp", save_path);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
-    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nsun %d\n",
-            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, sun);
+    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nsun %d\ncrow %d\n",
+            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, sun, crow.owned);
     for (int p = 0; p < NPILES; p++) {
         fprintf(f, "pile %d %d", p + 1, piles[p].golem);
         for (int i = 0; i < piles[p].n; i++) fprintf(f, " %s", piles[p].b[i].text);
@@ -270,6 +289,7 @@ static void load(void) {
         else if (!strcmp(k, "lost")) st.lost = (long)v;
         else if (!strcmp(k, "upgrade")) old_upgrade = v != 0;   // old saves: one upgrade for all
         else if (!strcmp(k, "sun")) sun = v != 0;
+        else if (!strcmp(k, "crow")) crow.owned = crow.here = v != 0;
     }
     fclose(f);
     for (int p = 0; p < NPILES && extra > 0; p++)       // spare golems go to free piles
@@ -352,12 +372,16 @@ static void pop(const char *text, int x, int y, int golem, double t) {
         }
 }
 
-static void earn(int x, int y, int by_golem, double t) {
+// a word gives more the longer it is
+static double word_value(const char *w) { return cfg.word_base + cfg.word_per_letter * (double)strlen(w); }
+
+static void earn(const char *w, int x, int y, int by_golem, double t) {
     char s[32];
-    snprintf(s, sizeof s, "+%s" CLOUD, num(cfg.word_value));
+    double v = word_value(w);
+    snprintf(s, sizeof s, "+%s" CLOUD, num(v));
     pop(s, x, y, by_golem, t);
-    st.clouds += cfg.word_value;
-    st.total += cfg.word_value;
+    st.clouds += v;
+    st.total += v;
     st.words++;
     if (by_golem) st.by_golem++;
 }
@@ -366,7 +390,7 @@ static void earn(int x, int y, int by_golem, double t) {
 static void collect(int p, double t) {
     Pile *pl = &piles[p];
     if (!pl->n) return;
-    earn(pile_cx(p) - 2, pile_y(pl->n - 1), 0, t);
+    earn(pl->b[pl->n - 1].text, pile_cx(p) - 2, pile_y(pl->n - 1), 0, t);
     pl->n--;
 }
 
@@ -430,7 +454,10 @@ static void new_shoo(void) {
     do cow.shoo = rand() % NSHOOS; while (NSHOOS > 1 && cow.shoo == old);
 }
 
+static void crow_tick(double t);
+
 static void tick(double t, double dt) {
+    crow_tick(t);
     // flying words land
     for (int i = 0; i < nfly; i++)
         if (t - fly[i].born >= cfg.fly_secs) { land(i, t); i--; }
@@ -458,7 +485,7 @@ static void tick(double t, double dt) {
         while (pl->prog >= 1) {
             pl->prog -= 1;
             if (++pl->held_n >= (int)strlen(pl->held)) {
-                earn(pile_cx(p) + 4, shelf() + 1, 1, t);
+                earn(pl->held, pile_cx(p) + 4, shelf() + 1, 1, t);
                 pl->held[0] = '\0';
                 pl->prog = 0;
                 break;
@@ -504,6 +531,34 @@ static void tick(double t, double dt) {
     }
 }
 
+static int crow_x(void) { return (int)(W * cfg.crow_at); }
+
+static void crow_tick(double t) {
+    if (!crow.owned) return;
+    double nose = cow.x + COW_W;
+    int close = cow.on && nose > crow_x() - W * cfg.crow_scare;
+    if (!crow.here) {
+        if (t < crow.back_at) return;
+        if (close) { crow.back_at = t + 5; return; }      // not while the cow is right there
+        crow.here = 1;
+        crow.next_caw = t + 1;
+        say(t, "the crow is back");
+        return;
+    }
+    if (close) {                                         // too close: off it goes
+        crow.here = 0;
+        crow.left_at = t;
+        crow.back_at = t + cfg.crow_back_min + (cfg.crow_back_max - cfg.crow_back_min) * (rand() / (double)RAND_MAX);
+        say(t, "the crow flew off. it will be back in a minute or two");
+        return;
+    }
+    if (cow.on && !cow.eating && nose > 0 && t >= crow.next_caw) {   // the cow is on screen: CAW
+        cow.back += cfg.crow_push;
+        crow.cawed_at = t;
+        crow.next_caw = t + cfg.crow_every;
+    }
+}
+
 // ---------------------------------------------------------------- typing
 
 // the next upgrade of the golem at pile p, 0 if none (no golem or the top level)
@@ -520,7 +575,7 @@ static double cheapest_upgrade(void) {
 }
 
 // What can be typed now: the top word of each pile, the cow's phrase, the shop.
-enum { T_WORD, T_SHOO, T_GOLEM, T_UPGRADE, T_SUN };
+enum { T_WORD, T_SHOO, T_GOLEM, T_UPGRADE, T_SUN, T_CROW };
 typedef int (*TargetFn)(const char *s, int kind, int idx, void *ctx);
 
 static int each_target(TargetFn f, void *ctx) {
@@ -529,6 +584,7 @@ static int each_target(TargetFn f, void *ctx) {
     if (cow.on && !cow.eating && f(SHOOS[cow.shoo], T_SHOO, 0, ctx)) return 1;
     if (ngolems < NPILES && f("golem", T_GOLEM, 0, ctx)) return 1;
     if (cheapest_upgrade() > 0 && f("upgrade", T_UPGRADE, 0, ctx)) return 1;
+    if (!crow.owned && f("crow", T_CROW, 0, ctx)) return 1;
     return !sun && f("sun", T_SUN, 0, ctx);
 }
 
@@ -602,6 +658,13 @@ static void complete(double t) {
             say(t, "upgrade which golem? press its pile number");
             msg_until = t + 1e9;
         }
+    } else if (h.kind == T_CROW) {
+        if (st.clouds >= cfg.crow_cost) {
+            st.clouds -= cfg.crow_cost;
+            crow.owned = crow.here = 1;
+            crow.next_caw = t + 1;
+            say(t, "a crow! it caws at the cow every %gs", cfg.crow_every);
+        } else say(t, "the crow costs %s" CLOUD ", you have %s", num(cfg.crow_cost), num(st.clouds));
     } else if (h.kind == T_SUN) {
         if (st.clouds >= cfg.sun_cost) {
             st.clouds -= cfg.sun_cost;
@@ -675,7 +738,7 @@ static void key(int ch, double t) {
 
 // ---------------------------------------------------------------- drawing
 
-enum { C_CLOUD = 1, C_CORN, C_TOP, C_BRICK, C_TYPED, C_GOLEM, C_COW, C_DANGER, C_DIM, C_TYPO, C_GROUND, C_FLY };
+enum { C_CLOUD = 1, C_CORN, C_TOP, C_BRICK, C_TYPED, C_GOLEM, C_COW, C_DANGER, C_DIM, C_TYPO, C_GROUND, C_FLY, C_CROW };
 #define DIM (COLOR_PAIR(C_DIM) | A_DIM)
 
 static void put(int y, int x, const char *s, attr_t a) {   // ASCII, clipped
@@ -856,6 +919,34 @@ static void draw(double t) {
         }
     }
 
+    // the crow on its post, facing the cow
+    //    __
+    //  <(o )__        CAW!
+    //   (  __/
+    //    ▐▌
+    if (crow.owned) {
+        int x = crow_x(), y = g - 4;
+        attr_t a = COLOR_PAIR(C_CROW) | A_BOLD;
+        if (crow.here) {
+            int caw = t - crow.cawed_at < 1.2;
+            sprite(y, x + 2, "__", a);
+            sprite(y + 1, x, caw ? "<(O )__" : "<(o )__", a);
+            sprite(y + 2, x + 1, "(  __/", a);
+            putu(y + 3, x + 2, "▐▌", COLOR_PAIR(C_CORN));
+            if (caw) {
+                put(y - 1, x - 6, "CAW!", COLOR_PAIR(C_DANGER) | A_BOLD | A_REVERSE);
+                put(y + 1, x - 4, ((int)(t * 8) & 1) ? "))) " : " )))", COLOR_PAIR(C_DANGER) | A_BOLD);
+            }
+        } else {
+            putu(y + 3, x + 2, "▐▌", COLOR_PAIR(C_CORN) | A_DIM);
+            double k = (t - crow.left_at) / 1.5;      // flying off: up and to the right
+            if (k < 1) {
+                int fx = x + (int)(k * 30), fy = y - (int)(k * (y - 1));
+                sprite(fy, fx, ((int)(t * 6) & 1) ? "\\(o)/" : "_/(o)\\_", a);
+            }
+        }
+    }
+
     // the cow and its bubble
     if (cow.on) {
         int x = (int)floor(cow.x), y = g - COW_H;
@@ -884,6 +975,7 @@ static void draw(double t) {
     if (ngolems < NPILES) x = shop_item(row, x, "golem", golem_price(), ngolems);
     else { put(row, x, "golems 4/4", DIM); x += 14; }
     if (cheapest_upgrade() > 0) x = shop_item(row, x, "upgrade", cheapest_upgrade(), 0);
+    if (!crow.owned) x = shop_item(row, x, "crow", cfg.crow_cost, 0);
     if (!sun) x = shop_item(row, x, "sun", cfg.sun_cost, 0);
     if (ngolems && x + 40 < W) put(row, x, "13 = move a golem from pile 1 to 3", DIM);
 
@@ -911,7 +1003,7 @@ int main(int argc, char **argv) {
     setlocale(LC_NUMERIC, "C");     // ...but numbers with a dot: in ru_RU "0.5" would read as 0
     cfg_load();
     for (int i = 0; i < NWORDS; i++) {
-        if (!strcmp(WORDS[i], "golem") || !strcmp(WORDS[i], "upgrade") || !strcmp(WORDS[i], "sun")) {
+        if (!strcmp(WORDS[i], "golem") || !strcmp(WORDS[i], "upgrade") || !strcmp(WORDS[i], "sun") || !strcmp(WORDS[i], "crow")) {
             fprintf(stderr, "'%s' is a shop item, it can't be a word\n", WORDS[i]);
             return 1;
         }
@@ -960,6 +1052,7 @@ int main(int argc, char **argv) {
         init_pair(C_TYPO, COLOR_RED, -1);
         init_pair(C_GROUND, COLOR_GREEN, -1);
         init_pair(C_FLY, COLOR_YELLOW, -1);
+        init_pair(C_CROW, COLOR_BLUE, -1);
     }
     getmaxyx(stdscr, H, W);
 
