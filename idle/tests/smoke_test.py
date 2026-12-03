@@ -212,7 +212,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("progress reset" in out and not os.path.exists(os.path.join(tmp, "s.sav")), "--reset removes the save")
 
     # a golem on pile 2 types its words
-    pid, fd, screen, stream = start(tmp, "spawn_every = 0.3\nfly_secs = 0.3\ncow_first_delay = 99\ngolem_secs = 0.125\n",
+    pid, fd, screen, stream = start(tmp, "spawn_every = 0.3\nfly_secs = 0.3\ncow_first_delay = 99\ngolem_secs = 0.125\ngolem_pause = 0\n",
                                     sav="clouds 600\n")
     pump(fd, stream, 0.5)
     typ(fd, stream, ":golem"); pump(fd, stream, 0.1)
@@ -226,7 +226,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("clouds 50" in sav.replace(".000", "") or re.search(r"clouds (\d+)", sav), "clouds saved")
 
     # one golem per pile; the word in its hands is out of your reach
-    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\ngolem_secs = 20\n",
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\ngolem_secs = 20\ngolem_pause = 0\n",
                                     sav="clouds 1200\npile 2 0 rain milk\n")
     pump(fd, stream, 0.4)
     typ(fd, stream, ":golem"); typ(fd, stream, "2"); pump(fd, stream, 0.5)
@@ -241,7 +241,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("pile 2 1 rain" in sav and "pile 3 1" in sav and "held 2 milk 0" in sav, "saved: golems on 2 and 3, milk in hands")
 
     # you started the top word: the golem waits; your streak pays for its words too
-    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\ngolem_secs = 0.1\n",
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\ngolem_secs = 0.1\ngolem_pause = 0\n",
                                     sav="streak 10\npile 1 1 rain milk\nheld 1 caterpillar 0\n")
     pump(fd, stream, 0.1)
     typ(fd, stream, "mi"); pump(fd, stream, 1.8)      # caterpillar (11 letters, 1.1 s) is done by now
@@ -252,11 +252,19 @@ with tempfile.TemporaryDirectory() as tmp:
     check("streak 10" in screen.display[0], "golems don't grow the streak")
     stop(pid, fd, stream)
 
+    # the golem waits 2 s before it takes a word
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n", sav="pile 1 1 rain milk\n")
+    pump(fd, stream, 1.2)
+    check("◖-‿-◗" in text(screen) and "◖•‿•◗" not in text(screen), "1 s: the golem hasn't taken a word yet")
+    pump(fd, stream, 1.5)
+    check("◖•‿•◗ milk" in text(screen), "after 2 s it holds 'milk'")
+    stop(pid, fd, stream)
+
     # a locale with a decimal comma must not break "0.9" in the ini
     has_ru = subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.lower().replace("-", "").find("ru_ru.utf8") >= 0 \
              or os.path.exists(os.path.join(os.environ.get("LOCPATH", "/nonexistent"), "ru_RU.UTF-8"))
     if has_ru:
-        pid, fd, screen, stream = start(tmp, "golem_secs = 1.1\nspawn_every = 99\ncow_first_delay = 99\n",
+        pid, fd, screen, stream = start(tmp, "golem_secs = 1.1\nspawn_every = 99\ncow_first_delay = 99\ngolem_pause = 0\n",
                                         sav="clouds 0\npile 1 1 hen\n", lang="ru_RU.UTF-8")
         pump(fd, stream, 4.5)
         check(stat(screen, "words") >= 1, "ru_RU locale: golem_secs = 1.1 is read as 1.1, not 1")

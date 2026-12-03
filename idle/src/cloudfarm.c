@@ -40,7 +40,7 @@ static struct {
     double spawn_min, spawn_max, word_base, word_per_letter, fly_secs;
     double cow_speed, cow_push, cow_back_speed, cow_first_delay, cow_rest;
     double eat_secs, wilt_secs, shoo_value;
-    double golem_cost, golem_growth;
+    double golem_cost, golem_growth, golem_pause;
     double golem_secs[4];        // seconds per letter at level 0..3
     double upgrade_cost[4];      // [1..3]: price of level 1..3
     double sun_cost, sun_mult;
@@ -54,7 +54,7 @@ static struct {
     .cow_speed = 2, .cow_push = 20, .cow_back_speed = 40,
     .cow_first_delay = 25, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
-    .golem_cost = 500, .golem_growth = 1.15,
+    .golem_cost = 500, .golem_growth = 1.15, .golem_pause = 2,
     .golem_secs = {10, 7, 6, 5}, .upgrade_cost = {0, 1000, 1500, 5000},
     .sun_cost = 10000, .sun_mult = 2,
     .crow_cost = 200, .crow_growth = 1, .crow_every_min = 10, .crow_every_max = 20, .crow_push = 20, .crow_scare = 0.125,
@@ -79,7 +79,7 @@ static void cfg_set(const char *key, double v) {
         {"cow_rest", &cfg.cow_rest}, {"eat_secs", &cfg.eat_secs},
         {"wilt_secs", &cfg.wilt_secs}, {"shoo_value", &cfg.shoo_value},
         {"golem_cost", &cfg.golem_cost}, {"golem_growth", &cfg.golem_growth},
-        {"autosave_secs", &cfg.autosave_secs},
+        {"autosave_secs", &cfg.autosave_secs}, {"golem_pause", &cfg.golem_pause},
         {"streak_first", &cfg.streak_first}, {"streak_max", &cfg.streak_max},
         {"streak_loss", &cfg.streak_loss}, {"shield_words", &cfg.shield_words},
         {"golem_secs", &cfg.golem_secs[0]}, {"golem_secs_1", &cfg.golem_secs[1]},
@@ -145,6 +145,7 @@ typedef struct {
     char held[WORD_LEN];    // the word in the golem's hands ("" = none)
     int held_n;             // letters of it typed
     double prog;            // 0..1 of the next letter
+    double take_at;         // when the golem takes the next word (it pauses first)
 } Pile;
 typedef struct { char text[WORD_LEN]; double born; int pile, from; } Flyer;   // from: the bush
 typedef struct { char text[24]; int x, y; double born; int golem; } Pop;
@@ -544,9 +545,13 @@ static void tick(double t, double dt) {
         Pile *pl = &piles[p];
         if (!pl->golem) continue;
         if (!pl->held[0]) {
-            if (!pl->n) { pl->prog = 0; continue; }
+            if (!pl->n) { pl->prog = 0; pl->take_at = 0; continue; }
             // you are typing the top word: the golem waits until you finish or erase it
-            if (blen && !strncmp(pl->b[pl->n - 1].text, buf, (size_t)blen)) { pl->prog = 0; continue; }
+            if (blen && !strncmp(pl->b[pl->n - 1].text, buf, (size_t)blen)) { pl->prog = 0; pl->take_at = 0; continue; }
+            // a pause before it takes the word
+            if (!pl->take_at) pl->take_at = t + cfg.golem_pause;
+            if (t < pl->take_at) continue;
+            pl->take_at = 0;
             snprintf(pl->held, WORD_LEN, "%s", pl->b[--pl->n].text);
             pl->held_n = 0;
             pl->prog = 0;
