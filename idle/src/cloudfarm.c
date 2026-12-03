@@ -1,6 +1,6 @@
 // cloudfarm: an idle typing game in the terminal.
 //
-// Two corn bushes, one in the middle and one on the right, shoot words up; they fall into 4 piles (the smallest pile
+// Corn bushes shoot words up (one on the right at first, up to 5 bought); they fall into 4 piles (the smallest pile
 // first) and stack. A pile is a stack: only its top word can be typed.
 // Each word gives clouds (☁). A cow walks from the left towards the corn;
 // type the phrase in its bubble to send it back. If it gets there, it eats
@@ -11,8 +11,9 @@
 // slowly; nothing can knock that word out. Two digits ("13") move a golem
 // from pile 1 to 3, with the word it holds.
 // ":upgrade", then a pile number: that golem types faster (3 levels each).
-// ":sun" (once) makes words come faster. A ":crow" (once) caws at the cow every
-// few seconds and sends it back; it flies off when the cow comes too close.
+// ":sun" (once) makes words come faster. ":bush" buys one more bush.
+// ":crow" puts a crow on a bush: it caws at the cow every few seconds and
+// sends it back; it flies off when the cow comes too close.
 
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
@@ -37,24 +38,26 @@
 
 static struct {
     double spawn_every, word_base, word_per_letter, fly_secs;
-    double cow_speed, cow_speedup, cow_push, cow_back_speed, cow_first_delay, cow_rest;
+    double cow_speed, cow_per_bush, cow_push, cow_back_speed, cow_first_delay, cow_rest;
     double eat_secs, wilt_secs, shoo_value;
     double golem_cost, golem_growth;
     double golem_secs[4];        // seconds per letter at level 0..3
     double upgrade_cost[4];      // [1..3]: price of level 1..3
     double sun_cost, sun_mult;
-    double crow_cost, crow_every, crow_push, crow_at, crow_scare, crow_back_min, crow_back_max;
+    double crow_cost, crow_growth, crow_every, crow_push, crow_scare, crow_back_min, crow_back_max;
+    double bush_cost, bush_growth;
     double autosave_secs;
 } cfg = {
     .spawn_every = 10, .word_base = 0, .word_per_letter = 2, .fly_secs = 0.9,
-    .cow_speed = 3.2, .cow_speedup = 0.2, .cow_push = 20, .cow_back_speed = 40,
+    .cow_speed = 0.8, .cow_per_bush = 0.5, .cow_push = 20, .cow_back_speed = 40,
     .cow_first_delay = 25, .cow_rest = 4,
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
     .golem_cost = 500, .golem_growth = 1.15,
     .golem_secs = {10, 7, 6, 5}, .upgrade_cost = {0, 1000, 1500, 5000},
     .sun_cost = 10000, .sun_mult = 2,
-    .crow_cost = 200, .crow_every = 10, .crow_push = 20, .crow_at = 0.7, .crow_scare = 0.25,
+    .crow_cost = 200, .crow_growth = 1, .crow_every = 10, .crow_push = 20, .crow_scare = 0.125,
     .crow_back_min = 60, .crow_back_max = 120,
+    .bush_cost = 150, .bush_growth = 10,
     .autosave_secs = 30,
 };
 
@@ -62,11 +65,12 @@ static void cfg_set(const char *key, double v) {
     static const struct { const char *k; double *p; } keys[] = {
         {"spawn_every", &cfg.spawn_every}, {"word_base", &cfg.word_base},
         {"word_per_letter", &cfg.word_per_letter},
-        {"crow_cost", &cfg.crow_cost}, {"crow_every", &cfg.crow_every}, {"crow_push", &cfg.crow_push},
-        {"crow_at", &cfg.crow_at}, {"crow_scare", &cfg.crow_scare},
+        {"crow_cost", &cfg.crow_cost}, {"crow_growth", &cfg.crow_growth},
+        {"crow_every", &cfg.crow_every}, {"crow_push", &cfg.crow_push}, {"crow_scare", &cfg.crow_scare},
+        {"bush_cost", &cfg.bush_cost}, {"bush_growth", &cfg.bush_growth},
         {"crow_back_min", &cfg.crow_back_min}, {"crow_back_max", &cfg.crow_back_max},
         {"fly_secs", &cfg.fly_secs}, {"cow_speed", &cfg.cow_speed},
-        {"cow_speedup", &cfg.cow_speedup}, {"cow_push", &cfg.cow_push},
+        {"cow_per_bush", &cfg.cow_per_bush}, {"cow_push", &cfg.cow_push},
         {"cow_back_speed", &cfg.cow_back_speed}, {"cow_first_delay", &cfg.cow_first_delay},
         {"cow_rest", &cfg.cow_rest}, {"eat_secs", &cfg.eat_secs},
         {"wilt_secs", &cfg.wilt_secs}, {"shoo_value", &cfg.shoo_value},
@@ -151,16 +155,6 @@ static Pop pops[16];
 static int ngolems;
 static int sun;            // bought once
 
-// The crow: bought once. It sits on a post at crow_at of the width and
-// caws at the cow; when the cow gets within crow_scare of the width, it
-// flies off and comes back 1-2 minutes later.
-static struct {
-    int owned, here;
-    double next_caw;      // when it may caw again
-    double cawed_at;      // for the "CAW!" on screen
-    double left_at;       // for the flying-off picture
-    double back_at;       // when it comes back (when !here)
-} crow;
 #define MAX_LEVEL 3
 static int upgrading;      // "upgrade" typed, waits for a pile number
 
@@ -174,10 +168,23 @@ static struct {
     int shoo;           // index in SHOOS
 } cow;
 
-// Two bushes: [0] in the middle of the field, [1] on the right. The cow
-// meets the middle one first; each one wilts on its own after it's eaten.
-#define NBUSH 2
-static struct { double wilt_until, next_spawn; } bush[NBUSH];
+// Corn bushes: [0] on the right, from the start; each bought one stands
+// further left, so the cow meets the newest first. Each one wilts on its
+// own after it's eaten. A bush may have a crow on top: it caws at the cow
+// (sends it back); when the cow gets within crow_scare of the width, it
+// flies off and comes back 1-2 minutes later.
+#define MAXBUSH 5
+typedef struct {
+    double wilt_until, next_spawn;
+    int crow, crow_here;
+    double next_caw;      // when it may caw again
+    double cawed_at;      // for the "CAW!" on screen
+    double left_at;       // for the flying-off picture
+    double back_at;       // when it comes back (when !crow_here)
+} Bush;
+static Bush bush[MAXBUSH];
+static int nbush = 1;
+static int crowing;       // a crow was bought and waits for a bush number
 static double last_save;
 static char buf[WORD_LEN];
 static int blen;
@@ -240,8 +247,9 @@ static void save(void) {
     snprintf(tmp, sizeof tmp, "%s.tmp", save_path);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
-    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nsun %d\ncrow %d\n",
-            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, sun, crow.owned);
+    fprintf(f, "clouds %.3f\ntotal %.3f\nwords %ld\nshoos %ld\neaten %ld\ntypos %ld\nby_golem %ld\nlost %ld\nsun %d\nbushes %d\n",
+            st.clouds, st.total, st.words, st.shoos, st.eaten, st.typos, st.by_golem, st.lost, sun, nbush);
+    for (int b = 0; b < nbush; b++) if (bush[b].crow) fprintf(f, "crow_on %d\n", b + 1);
     for (int p = 0; p < NPILES; p++) {
         fprintf(f, "pile %d %d", p + 1, piles[p].golem);
         for (int i = 0; i < piles[p].n; i++) fprintf(f, " %s", piles[p].b[i].text);
@@ -290,7 +298,9 @@ static void load(void) {
         else if (!strcmp(k, "lost")) st.lost = (long)v;
         else if (!strcmp(k, "upgrade")) old_upgrade = v != 0;   // old saves: one upgrade for all
         else if (!strcmp(k, "sun")) sun = v != 0;
-        else if (!strcmp(k, "crow")) crow.owned = crow.here = v != 0;
+        else if (!strcmp(k, "crow")) { if (v) bush[0].crow = bush[0].crow_here = 1; }   // old saves: one crow
+        else if (!strcmp(k, "bushes")) nbush = v < 1 ? 1 : v > MAXBUSH ? MAXBUSH : (int)v;
+        else if (!strcmp(k, "crow_on") && v >= 1 && v <= MAXBUSH) bush[(int)v - 1].crow = bush[(int)v - 1].crow_here = 1;
     }
     fclose(f);
     for (int p = 0; p < NPILES && extra > 0; p++)       // spare golems go to free piles
@@ -358,8 +368,14 @@ static int ground(void) { return H - 3; }
 static int shelf(void) { return ground() - COW_H - 6; }   // labels, golem progress, a gap, 3 rows of bubble
 static int pile_max(void) { int m = shelf() - 2; return m < 1 ? 1 : m > PMAX ? PMAX : m; }
 static int pile_cx(int p) { return W * (2 * p + 1) / (2 * NPILES); }
-static int corn_x(int b) { return b == 0 ? W / 2 - CORN_W / 2 : W - 2 - CORN_W; }
-static int alive(int b, double t) { return t >= bush[b].wilt_until; }
+// [0] at the right edge; the 5 bushes spread evenly over the right half,
+// each bought one further left, the last one at the middle of the screen
+static int corn_x(int b) {
+    int right = W - 2 - CORN_W, mid = W / 2;
+    return right - (int)lround((right - mid) * b / (double)(MAXBUSH - 1));
+}
+static int alive(int b, double t) { return b < nbush && t >= bush[b].wilt_until; }
+static int alive_count(double t) { int n = 0; for (int b = 0; b < nbush; b++) n += alive(b, t); return n; }
 static int pile_y(int i) { return shelf() - 1 - i; }      // row of the i-th word from the bottom
 
 // ---------------------------------------------------------------- game
@@ -446,8 +462,11 @@ static void land(int i, double t) {
     snprintf(b->text, sizeof b->text, "%s", f.text);
 }
 
-static double cow_speed(void) {
-    return cfg.cow_speed * (1 + cfg.cow_speedup * log10(1 + st.total));
+// the more bushes are up, the faster the cow: with 4 of 5 eaten it walks
+// as if there were just one
+static double cow_speed(double t) {
+    int n = alive_count(t);
+    return cfg.cow_speed * (1 + cfg.cow_per_bush * (n > 1 ? n - 1 : 0));
 }
 
 static void new_shoo(void) {
@@ -464,7 +483,7 @@ static void tick(double t, double dt) {
         if (t - fly[i].born >= cfg.fly_secs) { land(i, t); i--; }
 
     // each bush shoots words, unless it was eaten (or is being eaten)
-    for (int b = 0; b < NBUSH; b++) {
+    for (int b = 0; b < nbush; b++) {
         if (!alive(b, t) || (cow.eating && cow.eats == b)) { bush[b].next_spawn = t + 1; continue; }
         if (t >= bush[b].next_spawn) {
             spawn_word(t, b);
@@ -496,7 +515,7 @@ static void tick(double t, double dt) {
 
     // the cow
     if (!cow.on) {
-        if (t >= cow.next_at && alive(NBUSH - 1, t)) {
+        if (t >= cow.next_at && alive(0, t)) {
             cow.on = 1; cow.eating = 0; cow.x = -COW_W; cow.back = 0;
             new_shoo();
         }
@@ -506,11 +525,11 @@ static void tick(double t, double dt) {
             cow.eating = 0;
             bush[b].wilt_until = t + cfg.wilt_secs;
             st.eaten++;
-            if (b == NBUSH - 1) {          // the last bush: the cow goes home, fed
+            if (b == 0) {                  // the last bush on the right: the cow goes home, fed
                 cow.on = 0;
                 cow.next_at = bush[b].wilt_until + cfg.cow_rest;
                 say(t, "the cow ate the corn on the right. it regrows in %.0fs", cfg.wilt_secs);
-            } else say(t, "the cow ate the middle corn and walks on!");
+            } else say(t, "the cow ate bush %d and walks on!", b + 1);
         }
     } else if (cow.back > 0) {
         double m = cfg.cow_back_speed * dt;
@@ -520,8 +539,8 @@ static void tick(double t, double dt) {
         if (cow.x < -COW_W + 2) { cow.x = -COW_W + 2; cow.back = 0; }
     } else {
         double before = cow.x + COW_W;   // the nose
-        cow.x += cow_speed() * dt;
-        for (int b = 0; b < NBUSH; b++)    // a living bush the nose just reached: eat it
+        cow.x += cow_speed(t) * dt;
+        for (int b = nbush - 1; b >= 0; b--)   // a living bush the nose just reached: eat it
             if (alive(b, t) && before <= corn_x(b) && cow.x + COW_W >= corn_x(b)) {
                 cow.x = corn_x(b) - COW_W;
                 cow.eating = 1;
@@ -532,33 +551,41 @@ static void tick(double t, double dt) {
     }
 }
 
-static int crow_x(void) { return (int)(W * cfg.crow_at); }
+static int crow_x(int b) { return corn_x(b) + 1; }   // on top of its bush
 
 static void crow_tick(double t) {
-    if (!crow.owned) return;
     double nose = cow.x + COW_W;
-    int close = cow.on && nose > crow_x() - W * cfg.crow_scare;
-    if (!crow.here) {
-        if (t < crow.back_at) return;
-        if (close) { crow.back_at = t + 5; return; }      // not while the cow is right there
-        crow.here = 1;
-        crow.next_caw = t + 1;
-        say(t, "the crow is back");
-        return;
-    }
-    if (close) {                                         // too close: off it goes
-        crow.here = 0;
-        crow.left_at = t;
-        crow.back_at = t + cfg.crow_back_min + (cfg.crow_back_max - cfg.crow_back_min) * (rand() / (double)RAND_MAX);
-        say(t, "the crow flew off. it will be back in a minute or two");
-        return;
-    }
-    if (cow.on && !cow.eating && nose > 0 && t >= crow.next_caw) {   // the cow is on screen: CAW
-        cow.back += cfg.crow_push;
-        crow.cawed_at = t;
-        crow.next_caw = t + cfg.crow_every;
+    for (int b = 0; b < nbush; b++) {
+        Bush *k = &bush[b];
+        if (!k->crow) continue;
+        int close = cow.on && nose > crow_x(b) - W * cfg.crow_scare;
+        if (!k->crow_here) {
+            if (t < k->back_at) continue;
+            if (close) { k->back_at = t + 5; continue; }   // not while the cow is right there
+            k->crow_here = 1;
+            k->next_caw = t + 1;
+            say(t, "the crow of bush %d is back", b + 1);
+            continue;
+        }
+        if (close) {                                     // too close: off it goes
+            k->crow_here = 0;
+            k->left_at = t;
+            k->back_at = t + cfg.crow_back_min + (cfg.crow_back_max - cfg.crow_back_min) * (rand() / (double)RAND_MAX);
+            say(t, "the crow of bush %d flew off. back in a minute or two", b + 1);
+            continue;
+        }
+        if (cow.on && !cow.eating && nose > 0 && t >= k->next_caw) {   // the cow is on screen: CAW
+            cow.back += cfg.crow_push;
+            k->cawed_at = t;
+            k->next_caw = t + cfg.crow_every;
+        }
     }
 }
+
+static int ncrows(void) { int n = 0; for (int b = 0; b < MAXBUSH; b++) n += bush[b].crow; return n; }
+static int free_bush(void) { for (int b = 0; b < nbush; b++) if (!bush[b].crow) return b; return -1; }
+static double crow_price(void) { return ceil(cfg.crow_cost * pow(cfg.crow_growth, ncrows())); }
+static double bush_price(void) { return ceil(cfg.bush_cost * pow(cfg.bush_growth, nbush - 1)); }
 
 // ---------------------------------------------------------------- typing
 
@@ -576,7 +603,7 @@ static double cheapest_upgrade(void) {
 }
 
 // What can be typed now: the top word of each pile, the cow's phrase, the shop.
-enum { T_WORD, T_SHOO, T_GOLEM, T_UPGRADE, T_SUN, T_CROW };
+enum { T_WORD, T_SHOO, T_GOLEM, T_UPGRADE, T_SUN, T_CROW, T_BUSH };
 typedef int (*TargetFn)(const char *s, int kind, int idx, void *ctx);
 
 static int each_target(TargetFn f, void *ctx) {
@@ -585,7 +612,8 @@ static int each_target(TargetFn f, void *ctx) {
     if (cow.on && !cow.eating && f(SHOOS[cow.shoo], T_SHOO, 0, ctx)) return 1;
     if (ngolems < NPILES && f(":golem", T_GOLEM, 0, ctx)) return 1;
     if (cheapest_upgrade() > 0 && f(":upgrade", T_UPGRADE, 0, ctx)) return 1;
-    if (!crow.owned && f(":crow", T_CROW, 0, ctx)) return 1;
+    if (nbush < MAXBUSH && f(":bush", T_BUSH, 0, ctx)) return 1;
+    if (free_bush() >= 0 && f(":crow", T_CROW, 0, ctx)) return 1;
     return !sun && f(":sun", T_SUN, 0, ctx);
 }
 
@@ -624,6 +652,15 @@ static int biggest_free_pile(void) {
 
 static void typo(double t);
 
+static void put_crow(int b, double t) {
+    if (b < 0 || b >= nbush || bush[b].crow) { typo(t); return; }
+    crowing = 0;
+    Bush *k = &bush[b];
+    k->crow = k->crow_here = 1;
+    k->next_caw = t + 1;
+    say(t, "a crow sits on bush %d. it caws at the cow every %gs", b + 1, cfg.crow_every);
+}
+
 static void upgrade_golem(int p, double t) {
     double c = upgrade_price(p);
     upgrading = 0;
@@ -661,6 +698,7 @@ static void complete(double t) {
         int only = -1, n = 0;
         for (int p = 0; p < NPILES; p++) if (upgrade_price(p) > 0) { only = p; n++; }
         if (placing) say(t, "first put the golem you have: press 1-4");
+        else if (crowing) say(t, "first put the crow on a bush: press its number");
         else if (n == 1) upgrade_golem(only, t);          // one golem to upgrade: no need to ask
         else {
             upgrading = 1;
@@ -668,13 +706,26 @@ static void complete(double t) {
             say(t, "upgrade which golem? press its pile number");
             msg_until = t + 1e9;
         }
+    } else if (h.kind == T_BUSH) {
+        double c = bush_price();
+        if (st.clouds >= c) {
+            st.clouds -= c;
+            Bush *k = &bush[nbush++];
+            memset(k, 0, sizeof *k);
+            k->next_spawn = t + 1;
+            say(t, "a new bush (%d of %d). the cow will hurry for it", nbush, MAXBUSH);
+        } else say(t, "a bush costs %s" CLOUD ", you have %s", num(c), num(st.clouds));
     } else if (h.kind == T_CROW) {
-        if (st.clouds >= cfg.crow_cost) {
-            st.clouds -= cfg.crow_cost;
-            crow.owned = crow.here = 1;
-            crow.next_caw = t + 1;
-            say(t, "a crow! it caws at the cow every %gs", cfg.crow_every);
-        } else say(t, "the crow costs %s" CLOUD ", you have %s", num(cfg.crow_cost), num(st.clouds));
+        double c = crow_price();
+        int free_n = 0;
+        for (int b = 0; b < nbush; b++) free_n += !bush[b].crow;
+        if (placing || upgrading || crowing) say(t, "first finish the last one: press a number");
+        else if (st.clouds < c) say(t, "a crow costs %s" CLOUD ", you have %s", num(c), num(st.clouds));
+        else {
+            st.clouds -= c;
+            if (free_n == 1) put_crow(free_bush(), t);   // one bush to sit on: no need to ask
+            else { crowing = 1; say(t, "a crow! which bush? press its number (1 is the right one)"); msg_until = t + 1e9; }
+        }
     } else if (h.kind == T_SUN) {
         if (st.clouds >= cfg.sun_cost) {
             st.clouds -= cfg.sun_cost;
@@ -684,6 +735,7 @@ static void complete(double t) {
     } else {
         double p = golem_price();
         if (placing) say(t, "first put the golem you have: press 1-4");
+        else if (crowing) say(t, "first put the crow on a bush: press its number");
         else if (upgrading) say(t, "first pick a golem to upgrade: press 1-4");
         else if (st.clouds >= p) {
             st.clouds -= p;
@@ -704,12 +756,14 @@ static void key(int ch, double t) {
         clear_buf();
         move_from = 0;
         if (upgrading) { upgrading = 0; msg_until = 0; }
+        if (crowing) put_crow(free_bush(), t);
         if (placing) put_golem(biggest_free_pile(), t);
         return;
     }
     if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) { if (blen) buf[--blen] = '\0'; return; }
     if (ch == 23 || ch == 21) { clear_buf(); return; }   // ctrl+w, ctrl+u
     if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) { if (blen) complete(t); return; }   // "pea", not "peach"
+    if (blen == 0 && crowing && ch >= '1' && ch <= '0' + MAXBUSH) { put_crow(ch - '1', t); return; }
     if (blen == 0 && ch >= '1' && ch <= '0' + NPILES) {   // pile numbers: golems
         int p = ch - '1';
         if (placing) put_golem(p, t);
@@ -921,40 +975,40 @@ static void draw(double t) {
     // ground
     hline_u(g, 0, W, "▔", COLOR_PAIR(C_GROUND));
 
-    // corn: the middle bush and the right one
-    for (int b = 0; b < NBUSH; b++) {
+    // corn: [0] on the right, the bought ones leftwards; a number by each stem
+    for (int b = 0; b < nbush; b++) {
         int dead = !alive(b, t), cx = corn_x(b);
         for (int r = 0; r < CORN_H; r++)
             sprite(g - CORN_H + r, cx, dead ? CORN_DEAD[r] : CORN[r], COLOR_PAIR(C_CORN) | (dead ? A_DIM : A_BOLD));
+        snprintf(s, sizeof s, "%d", b + 1);
+        put(g - 1, cx, s, crowing && !bush[b].crow ? COLOR_PAIR(C_TYPED) | A_BOLD | A_REVERSE : DIM);
         if (dead) {
             snprintf(s, sizeof s, "%.0fs", ceil(bush[b].wilt_until - t));
             put(g - CORN_H + 1, cx + CORN_W / 2 - (int)strlen(s) / 2, s, DIM);   // above the stub
         }
     }
 
-    // the crow on its post, facing the cow
-    //    __
-    //  <(o )__        CAW!
-    //   (  __/
-    //    ▐▌
-    if (crow.owned) {
-        int x = crow_x(), y = g - 4;
+    // crows on top of their bushes, facing the cow
+    //  CAW!  <(o)__
+    //   )))   (__/
+    //         \|/      <- the bush
+    for (int b = 0; b < nbush; b++) {
+        Bush *k = &bush[b];
+        if (!k->crow) continue;
+        int x = crow_x(b), y = g - CORN_H - 2;
         attr_t a = COLOR_PAIR(C_CROW) | A_BOLD;
-        if (crow.here) {
-            int caw = t - crow.cawed_at < 1.2;
-            sprite(y, x + 2, "__", a);
-            sprite(y + 1, x, caw ? "<(O )__" : "<(o )__", a);
-            sprite(y + 2, x + 1, "(  __/", a);
-            putu(y + 3, x + 2, "▐▌", COLOR_PAIR(C_CORN));
+        if (k->crow_here) {
+            int caw = t - k->cawed_at < 1.2;
+            sprite(y, x, caw ? "<(O)__" : "<(o)__", a);
+            sprite(y + 1, x + 1, "(__/", a);
             if (caw) {
-                put(y - 1, x - 6, "CAW!", COLOR_PAIR(C_DANGER) | A_BOLD | A_REVERSE);
-                put(y + 1, x - 4, ((int)(t * 8) & 1) ? "))) " : " )))", COLOR_PAIR(C_DANGER) | A_BOLD);
+                put(y, x - 6, "CAW!", COLOR_PAIR(C_DANGER) | A_BOLD | A_REVERSE);
+                put(y + 1, x - 5, ((int)(t * 8) & 1) ? "))) " : " )))", COLOR_PAIR(C_DANGER) | A_BOLD);
             }
         } else {
-            putu(y + 3, x + 2, "▐▌", COLOR_PAIR(C_CORN) | A_DIM);
-            double k = (t - crow.left_at) / 1.5;      // flying off: up and to the right
-            if (k < 1) {
-                int fx = x + (int)(k * 30), fy = y - (int)(k * (y - 1));
+            double f = (t - k->left_at) / 1.5;        // flying off: up and to the right
+            if (f < 1) {
+                int fx = x + (int)(f * 30), fy = y - (int)(f * (y - 1));
                 sprite(fy, fx, ((int)(t * 6) & 1) ? "\\(o)/" : "_/(o)\\_", a);
             }
         }
@@ -963,8 +1017,8 @@ static void draw(double t) {
     // the cow and its bubble
     if (cow.on) {
         int x = (int)floor(cow.x), y = g - COW_H;
-        int goal = corn_x(NBUSH - 1);       // red when close to the next living bush
-        for (int b = NBUSH - 1; b >= 0; b--) if (alive(b, t) && corn_x(b) >= cow.x + COW_W - 1) goal = corn_x(b);
+        int goal = corn_x(0);               // red when close to the next living bush
+        for (int b = 0; b < nbush; b++) if (alive(b, t) && corn_x(b) >= cow.x + COW_W - 1) goal = corn_x(b);
         double near = (cow.x + COW_W) / (double)goal;
         attr_t a = COLOR_PAIR(near > 0.75 ? C_DANGER : C_COW) | A_BOLD;
         for (int r = 0; r < COW_H; r++) {
@@ -988,7 +1042,8 @@ static void draw(double t) {
     if (ngolems < NPILES) x = shop_item(row, x, ":golem", golem_price(), ngolems);
     else { put(row, x, "golems 4/4", DIM); x += 14; }
     if (cheapest_upgrade() > 0) x = shop_item(row, x, ":upgrade", cheapest_upgrade(), 0);
-    if (!crow.owned) x = shop_item(row, x, ":crow", cfg.crow_cost, 0);
+    if (nbush < MAXBUSH) x = shop_item(row, x, ":bush", bush_price(), nbush);
+    if (free_bush() >= 0) x = shop_item(row, x, ":crow", crow_price(), ncrows());
     if (!sun) x = shop_item(row, x, ":sun", cfg.sun_cost, 0);
     if (ngolems && x + 40 < W) put(row, x, "13 = move a golem from pile 1 to 3", DIM);
 
@@ -1006,7 +1061,7 @@ static void draw(double t) {
                                      : "esc clears  ·  ctrl+c saves and quits";
     int hx = W - (int)strlen(hint) - 1;
     if (hx < 3 + blen + 3) hx = 3 + blen + 3;
-    putu(iy, hx, hint, placing || move_from || upgrading ? COLOR_PAIR(C_GOLEM) | A_BOLD : DIM);
+    putu(iy, hx, hint, placing || move_from || upgrading || crowing ? COLOR_PAIR(C_GOLEM) | A_BOLD : DIM);
     move(iy, 3 + blen);
     refresh();
 }
@@ -1074,7 +1129,7 @@ int main(int argc, char **argv) {
     getmaxyx(stdscr, H, W);
 
     double t = now();
-    for (int b = 0; b < NBUSH; b++) bush[b].next_spawn = t + 1 + b * cfg.spawn_every / 2;   // not both at once
+    for (int b = 0; b < nbush; b++) bush[b].next_spawn = t + 1 + b * cfg.spawn_every / nbush;   // not all at once
     cow.next_at = t + cfg.cow_first_delay;
     last_save = t;
     double prev = t;
@@ -1096,6 +1151,7 @@ int main(int argc, char **argv) {
     }
     endwin();
     if (placing) { int p = biggest_free_pile(); if (p >= 0) piles[p].golem = 1; }   // don't lose a bought golem
+    if (crowing && free_bush() >= 0) bush[free_bush()].crow = 1;                     // nor a crow
     save();
     printf("saved: %s " CLOUD ", %ld words typed\n", num(st.clouds), st.words);
     return 0;
