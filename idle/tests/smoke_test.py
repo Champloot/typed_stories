@@ -152,16 +152,39 @@ with tempfile.TemporaryDirectory() as tmp:
     check(flew, "the cow came within 1/8 of the screen: the crow flew off")
     stop(pid, fd, stream)
 
-    # a streak without typos: from the 10th clean word +25%
+    # the streak: steps 8, 16, 32 ... the step is the bonus in %; a typo takes 10% of the goal
     pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n",
-                                    sav="streak 9\npile 1 0 autumn\npile 2 0 hen\n")
+                                    sav="streak 15\npile 1 0 autumn\npile 2 0 caterpillar\npile 3 0 hen\n")
     pump(fd, stream, 0.3)
+    check("streak 15 +8%" in screen.display[0] and "(+16% at 16)" in screen.display[0], "15: +8%, the goal is 16")
     typ(fd, stream, "autumn"); pump(fd, stream, 0.1)
-    check(clouds(screen) == 15 and "streak 10 +25%" in screen.display[0], "the 10th clean word: 12 + 25% = 15")
+    check(clouds(screen) == 14 and "streak 16 +16%" in screen.display[0], "the 16th word: 12 + 16% = 14")
     typ(fd, stream, "q"); pump(fd, stream, 0.1)
-    check("streak 0" in screen.display[0] and "streak of 10 is gone" in text(screen), "a typo resets the streak")
+    check("streak 13 +8%" in screen.display[0] and "-3 (16 -> 13)" in text(screen), "a typo at 16 (goal 32): -3")
+    typ(fd, stream, "caterpillar"); pump(fd, stream, 0.1)
+    check(clouds(screen) == 14 + 24, "caterpillar at +8%: 22 -> 24")
+    stop(pid, fd, stream)
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n", sav="streak 600\npile 3 0 hen\n")
+    pump(fd, stream, 0.3)
+    typ(fd, stream, "q"); pump(fd, stream, 0.1)
+    check("streak 498 +256%" in screen.display[0], "a typo at 600 (goal 1024): -102 -> 498")
+    typ(fd, stream, "q"); pump(fd, stream, 0.1)
+    check("streak 447" in screen.display[0], "at 498 the goal is 512: -51 -> 447")
     typ(fd, stream, "hen"); pump(fd, stream, 0.1)
-    check(clouds(screen) == 21, "no bonus after the typo: hen gives 6")
+    check(clouds(screen) == 21, "hen at +256%: 6 -> 21")
+    stop(pid, fd, stream)
+
+    # at 1024: 10 words give a shield that takes one typo
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n",
+                                    sav="streak 1024\nshield_prog 9\npile 1 0 hen\n")
+    pump(fd, stream, 0.3)
+    check("(shield in 1)" in screen.display[0], "1024: a shield in 1 word")
+    typ(fd, stream, "hen"); pump(fd, stream, 0.1)
+    check("◈ shield" in screen.display[0], "the 10th word: a shield")
+    typ(fd, stream, "q"); pump(fd, stream, 0.1)
+    check("streak 1025" in screen.display[0] and "shield took it" in text(screen), "the shield takes the typo")
+    typ(fd, stream, "q"); pump(fd, stream, 0.1)
+    check("streak 923" in screen.display[0], "no shield now: -102")
     stop(pid, fd, stream)
 
     # shop items start with ':', so "sundown" types fine
@@ -225,7 +248,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("> mi" in screen.display[-1] and "◖-‿-◗" in text(screen) and stat(screen, "words") == 1,
           "you type 'mi': the golem finished its word and waits")
     typ(fd, stream, "\x7f\x7f"); pump(fd, stream, 1.5)
-    check(stat(screen, "words") == 3 and clouds(screen) == 48, "erased: the golem typed milk and rain; +25% each (28 + 10 + 10)")
+    check(stat(screen, "words") == 3 and clouds(screen) == 42, "erased: the golem typed milk and rain; +8% each (24 + 9 + 9)")
     check("streak 10" in screen.display[0], "golems don't grow the streak")
     stop(pid, fd, stream)
 
