@@ -5,12 +5,13 @@
 // Each word gives clouds (☁). A cow walks from the left towards the corn;
 // type the phrase in its bubble to send it back. If it gets there, it eats
 // the corn and no words come for a while.
-// Type "golem" to buy a golem, then a pile number to put it there (one golem
+// Shop items start with a colon, so they never clash with words.
+// Type ":golem" to buy a golem, then a pile number to put it there (one golem
 // per pile). It takes the top word off the pile into its hands and types it,
 // slowly; nothing can knock that word out. Two digits ("13") move a golem
 // from pile 1 to 3, with the word it holds.
-// "upgrade", then a pile number: that golem types faster (3 levels each).
-// "sun" (once) makes words come faster. A "crow" (once) caws at the cow every
+// ":upgrade", then a pile number: that golem types faster (3 levels each).
+// ":sun" (once) makes words come faster. A ":crow" (once) caws at the cow every
 // few seconds and sends it back; it flies off when the cow comes too close.
 
 #define _POSIX_C_SOURCE 200809L
@@ -582,10 +583,10 @@ static int each_target(TargetFn f, void *ctx) {
     for (int p = 0; p < NPILES; p++)
         if (piles[p].n && f(piles[p].b[piles[p].n - 1].text, T_WORD, p, ctx)) return 1;
     if (cow.on && !cow.eating && f(SHOOS[cow.shoo], T_SHOO, 0, ctx)) return 1;
-    if (ngolems < NPILES && f("golem", T_GOLEM, 0, ctx)) return 1;
-    if (cheapest_upgrade() > 0 && f("upgrade", T_UPGRADE, 0, ctx)) return 1;
-    if (!crow.owned && f("crow", T_CROW, 0, ctx)) return 1;
-    return !sun && f("sun", T_SUN, 0, ctx);
+    if (ngolems < NPILES && f(":golem", T_GOLEM, 0, ctx)) return 1;
+    if (cheapest_upgrade() > 0 && f(":upgrade", T_UPGRADE, 0, ctx)) return 1;
+    if (!crow.owned && f(":crow", T_CROW, 0, ctx)) return 1;
+    return !sun && f(":sun", T_SUN, 0, ctx);
 }
 
 static int is_prefix_fn(const char *s, int kind, int idx, void *ctx) {
@@ -594,6 +595,15 @@ static int is_prefix_fn(const char *s, int kind, int idx, void *ctx) {
     return !strncmp(s, p, strlen(p));
 }
 static int any_prefix(const char *p) { return each_target(is_prefix_fn, (void *)p); }
+
+// something longer than p still starts with p ("pea" -> "peach")
+static int longer_fn(const char *s, int kind, int idx, void *ctx) {
+    (void)kind; (void)idx;
+    const char *p = ctx;
+    size_t n = strlen(p);
+    return strlen(s) > n && !strncmp(s, p, n);
+}
+static int has_longer(const char *p) { return each_target(longer_fn, (void *)p); }
 
 typedef struct { const char *p; int kind, idx; } Hit;
 static int exact_fn(const char *s, int kind, int idx, void *ctx) {
@@ -699,6 +709,7 @@ static void key(int ch, double t) {
     }
     if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) { if (blen) buf[--blen] = '\0'; return; }
     if (ch == 23 || ch == 21) { clear_buf(); return; }   // ctrl+w, ctrl+u
+    if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) { if (blen) complete(t); return; }   // "pea", not "peach"
     if (blen == 0 && ch >= '1' && ch <= '0' + NPILES) {   // pile numbers: golems
         int p = ch - '1';
         if (placing) put_golem(p, t);
@@ -733,7 +744,9 @@ static void key(int ch, double t) {
         return;
     }
     blen++;
-    complete(t);
+    // done as soon as it matches, unless it may still grow into something
+    // longer: "pea" waits, you may be typing "peach"; Enter takes "pea"
+    if (!has_longer(buf)) complete(t);
 }
 
 // ---------------------------------------------------------------- drawing
@@ -972,11 +985,11 @@ static void draw(double t) {
 
     // the shop line: golem 575☁ (1)   upgrade 1000☁   sun 10000☁
     int row = g + 1, x = 1;
-    if (ngolems < NPILES) x = shop_item(row, x, "golem", golem_price(), ngolems);
+    if (ngolems < NPILES) x = shop_item(row, x, ":golem", golem_price(), ngolems);
     else { put(row, x, "golems 4/4", DIM); x += 14; }
-    if (cheapest_upgrade() > 0) x = shop_item(row, x, "upgrade", cheapest_upgrade(), 0);
-    if (!crow.owned) x = shop_item(row, x, "crow", cfg.crow_cost, 0);
-    if (!sun) x = shop_item(row, x, "sun", cfg.sun_cost, 0);
+    if (cheapest_upgrade() > 0) x = shop_item(row, x, ":upgrade", cheapest_upgrade(), 0);
+    if (!crow.owned) x = shop_item(row, x, ":crow", cfg.crow_cost, 0);
+    if (!sun) x = shop_item(row, x, ":sun", cfg.sun_cost, 0);
     if (ngolems && x + 40 < W) put(row, x, "13 = move a golem from pile 1 to 3", DIM);
 
     // the input line
@@ -984,7 +997,11 @@ static void draw(double t) {
     put(iy, 1, ">", A_BOLD);
     put(iy, 3, buf, t < typo_until ? COLOR_PAIR(C_TYPO) | A_BOLD | A_REVERSE : COLOR_PAIR(C_TYPED) | A_BOLD);
     if (move_from) { snprintf(s, sizeof s, "%d→", move_from); putu(iy, 3, s, COLOR_PAIR(C_GOLEM) | A_BOLD); }
-    const char *hint = t < msg_until ? msg
+    char eh[64];
+    Hit ex = {buf, -1, -1};
+    if (blen && each_target(exact_fn, &ex)) snprintf(eh, sizeof eh, "enter = %s  ·  or keep typing", buf);
+    const char *hint = blen && ex.kind >= 0 ? eh
+                     : t < msg_until ? msg
                      : st.words == 0 ? "type the top word of a pile  ·  esc clears  ·  ctrl+c saves and quits"
                                      : "esc clears  ·  ctrl+c saves and quits";
     int hx = W - (int)strlen(hint) - 1;
@@ -1003,8 +1020,8 @@ int main(int argc, char **argv) {
     setlocale(LC_NUMERIC, "C");     // ...but numbers with a dot: in ru_RU "0.5" would read as 0
     cfg_load();
     for (int i = 0; i < NWORDS; i++) {
-        if (!strcmp(WORDS[i], "golem") || !strcmp(WORDS[i], "upgrade") || !strcmp(WORDS[i], "sun") || !strcmp(WORDS[i], "crow")) {
-            fprintf(stderr, "'%s' is a shop item, it can't be a word\n", WORDS[i]);
+        if (!islower((unsigned char)WORDS[i][0])) {   // ':' is for the shop
+            fprintf(stderr, "word '%s' must start with a letter\n", WORDS[i]);
             return 1;
         }
         for (int j = 0; j < NSHOOS; j++)

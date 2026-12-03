@@ -108,7 +108,7 @@ with tempfile.TemporaryDirectory() as tmp:
     pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 0\ncow_speed = 4\ncrow_every = 1\n",
                                     sav="clouds 250\n")
     pump(fd, stream, 0.3)
-    typ(fd, stream, "crow"); pump(fd, stream, 0.2)
+    typ(fd, stream, ":crow"); pump(fd, stream, 0.2)
     check("crow 200" not in screen.display[-2] and "<(o )__" in text(screen), "bought a crow, it sits on its post")
     saw_caw = False
     for _ in range(40):
@@ -123,6 +123,24 @@ with tempfile.TemporaryDirectory() as tmp:
     stop(pid, fd, stream)
     check("crow 1" in open(os.path.join(tmp, "s.sav")).read(), "the crow is saved")
 
+    # shop items start with ':', so "sundown" types fine
+    pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\n",
+                                    sav="clouds 0\npile 1 0 sundown\npile 2 0 pea\npile 3 0 peach\n")
+    pump(fd, stream, 0.3)
+    check(":sun 10k" in screen.display[-2], "the shop shows ':sun'")
+    typ(fd, stream, "sundown"); pump(fd, stream, 0.1)
+    check(stat(screen, "words") == 1, "'sundown' typed")
+    typ(fd, stream, ":sun"); pump(fd, stream, 0.1)
+    check("the sun costs" in text(screen), "':sun' is the shop")
+    # two tops where one starts the other: "pea" waits for "peach"; Enter takes "pea"
+    typ(fd, stream, "pea"); pump(fd, stream, 0.1)
+    check("enter = pea" in screen.display[-1] and stat(screen, "words") == 1, "'pea' waits: enter = pea, or keep typing")
+    typ(fd, stream, "\r"); pump(fd, stream, 0.1)
+    check(stat(screen, "words") == 2, "Enter takes 'pea'")
+    typ(fd, stream, "peach"); pump(fd, stream, 0.1)
+    check(stat(screen, "words") == 3, "'peach' typed")
+    stop(pid, fd, stream)
+
     # --reset removes the save
     import subprocess as sp
     env = dict(os.environ, CLOUDFARM_SAVE=os.path.join(tmp, "s.sav"))
@@ -133,7 +151,7 @@ with tempfile.TemporaryDirectory() as tmp:
     pid, fd, screen, stream = start(tmp, "spawn_every = 0.3\nfly_secs = 0.3\ncow_first_delay = 99\ngolem_secs = 0.125\n",
                                     sav="clouds 600\n")
     pump(fd, stream, 0.5)
-    typ(fd, stream, "golem"); pump(fd, stream, 0.1)
+    typ(fd, stream, ":golem"); pump(fd, stream, 0.1)
     check("which pile" in text(screen), "buying a golem asks for a pile")
     typ(fd, stream, "2"); pump(fd, stream, 4)
     stop(pid, fd, stream)
@@ -147,11 +165,11 @@ with tempfile.TemporaryDirectory() as tmp:
     pid, fd, screen, stream = start(tmp, "spawn_every = 99\ncow_first_delay = 99\ngolem_secs = 20\n",
                                     sav="clouds 1200\npile 2 0 rain milk\n")
     pump(fd, stream, 0.4)
-    typ(fd, stream, "golem"); typ(fd, stream, "2"); pump(fd, stream, 0.5)
+    typ(fd, stream, ":golem"); typ(fd, stream, "2"); pump(fd, stream, 0.5)
     check("◖•‿•◗ milk" in text(screen), "the golem holds 'milk', the top word")
     typ(fd, stream, "milk"); pump(fd, stream, 0.1); typ(fd, stream, "\x1b")
     check(stat(screen, "words") == 0, "you can't type the golem's word")
-    typ(fd, stream, "golem"); typ(fd, stream, "2"); pump(fd, stream, 0.2)
+    typ(fd, stream, ":golem"); typ(fd, stream, "2"); pump(fd, stream, 0.2)
     check("has a golem already" in text(screen), "a second golem can't stand at pile 2")
     typ(fd, stream, "3"); pump(fd, stream, 0.2)
     stop(pid, fd, stream)
@@ -175,16 +193,16 @@ with tempfile.TemporaryDirectory() as tmp:
                                     sav="clouds 20000\npile 1 1 rain\npile 3 1 egg\n")
     pump(fd, stream, 0.5)
     check("upgrade 1000" in screen.display[-2] and "sun 10k" in screen.display[-2], "upgrade and sun in the shop")
-    typ(fd, stream, "upgrade"); pump(fd, stream, 0.1)
+    typ(fd, stream, ":upgrade"); pump(fd, stream, 0.1)
     check("which golem" in text(screen), "two golems: asks which one")
     typ(fd, stream, "2"); pump(fd, stream, 0.1)
     check("no golem at pile 2" in text(screen), "pile 2 has no golem")
-    for k in ["upgrade", "3", "upgrade", "3", "upgrade", "3"]: typ(fd, stream, k)
+    for k in [":upgrade", "3", ":upgrade", "3", ":upgrade", "3"]: typ(fd, stream, k)
     pump(fd, stream, 0.2)
     check("★★★" in text(screen), "golem 3 at level 3")
-    typ(fd, stream, "upgrade"); pump(fd, stream, 0.1)
+    typ(fd, stream, ":upgrade"); pump(fd, stream, 0.1)
     check("which golem" not in text(screen), "one golem left to upgrade: no question")
-    typ(fd, stream, "sun"); pump(fd, stream, 0.3)
+    typ(fd, stream, ":sun"); pump(fd, stream, 0.3)
     check("☀" in text(screen) and "sun 10k" not in screen.display[-2], "the sun is up")
     stop(pid, fd, stream)
     sav = open(os.path.join(tmp, "s.sav")).read()
