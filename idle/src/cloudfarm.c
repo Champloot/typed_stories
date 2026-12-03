@@ -67,7 +67,7 @@ static struct {
     .pile_cost = 60, .pile_growth = 10, .pile_cap = 8,
     .autosave_secs = 30,
     .streak_first = 2, .streak_max = 1024, .streak_loss = 0, .shield_words = 10, .streak_on = 1, .cow_enter = 10,
-    .early_words = 30, .early_min = 5, .early_max = 8,
+    .early_words = 100, .early_min = 3, .early_max = 6,
 };
 
 static void cfg_set(const char *key, double v) {
