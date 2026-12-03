@@ -60,7 +60,7 @@ static struct {
     .eat_secs = 3, .wilt_secs = 60, .shoo_value = 0,
     .golem_cost = 125, .golem_growth = 1.15, .golem_pause = 0,
     .golem_secs = {2, 1, 0.5, 0.25}, .upgrade_cost = {0, 300, 600, 900},
-    .sun_cost = 3500, .sun_mult = 2,   // suns: 3500, 7000, 10500 ...; each +100% words
+    .sun_cost = 1500, .sun_mult = 2,   // suns: 1500, 3000, 4500 ...; each +100% words
     .crow_cost = 40, .crow_growth = 2, .crow_every_min = 10, .crow_every_max = 10, .crow_stop = 2, .crow_scare = 0.125,
     .crow_back_min = 60, .crow_back_max = 120,
     .bush_cost = 35, .bush_growth = 10,
@@ -727,7 +727,7 @@ static int show_crow(void)  { return (nbush > 1 || ncrows() > 0) && ncrows() == 
 static int show_golem(void) { return ncrows() > 0 || ngolems > 0 || nbush > 2; }
 static int show_pile(void)  { return ngolems > 0 || npiles > 1; }
 static int show_sun(void)   { return npiles > 1 || sun; }
-static double sun_price(void) { return cfg.sun_cost * (sun + 1); }   // 3500, 7000, 10500 ...
+static double sun_price(void) { return cfg.sun_cost * (sun + 1); }   // 1500, 3000, 4500 ...
 
 static int each_target(TargetFn f, void *ctx) {
     for (int p = 0; p < npiles; p++) {
